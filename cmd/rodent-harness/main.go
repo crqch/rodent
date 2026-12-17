@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -74,13 +75,15 @@ RUN OPTIONS
   --model ID             override model.model (default %s)
   --base-url URL         override model.base_url (default %s)
   --api-key-env NAME     override model.api_key_env (default %s)
+  --api-key-file FILE    read the API key from FILE (must be mode 0600; supports ~)
   --json                 machine-readable summary on stdout; suppress progress logs
 
 DEFAULTS
   provider   OpenAI-compatible Chat Completions
   model      %s
   base URL   %s
-  API key    read from $%s (never from the config file)
+  API key    from model.api_key_file / --api-key-file (mode 0600), else
+             $%s, else ~/.config/rodent/opencode.key (mode 0600)
   headers    User-Agent: %s, x-opencode-session: ses_<stable per run>
   policy     Unix socket %s (start it with: rodentd)
 
@@ -109,6 +112,7 @@ type runFlags struct {
 	model         string
 	baseURL       string
 	apiKeyEnv     string
+	apiKeyFile    string
 	jsonOut       bool
 }
 
@@ -204,6 +208,12 @@ func parseRunFlags(args []string, stdout, stderr io.Writer) (*runFlags, int) {
 				return nil, 2
 			}
 			f.apiKeyEnv = v
+		case "--api-key-file":
+			v, ok := needVal()
+			if !ok {
+				return nil, 2
+			}
+			f.apiKeyFile = v
 		case "--json":
 			f.jsonOut = true
 		case "--help", "-h":
@@ -248,6 +258,9 @@ func applyConfigOverrides(cfg *harness.Config, f *runFlags) error {
 	if f.apiKeyEnv != "" {
 		cfg.Model.APIKeyEnv = f.apiKeyEnv
 	}
+	if f.apiKeyFile != "" {
+		cfg.Model.APIKeyFile = f.apiKeyFile
+	}
 	return cfg.Validate()
 }
 
@@ -255,6 +268,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	configPath := ""
 	workspace := ""
 	socket := ""
+	apiKeyFile := ""
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -289,6 +303,12 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			socket = v
+		case "--api-key-file":
+			v, ok := needVal()
+			if !ok {
+				return 2
+			}
+			apiKeyFile = v
 		case "--json":
 			jsonOut = true
 		case "--help", "-h":
@@ -306,7 +326,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: %v\n", err)
 		return 1
 	}
-	f := &runFlags{workspace: workspace, socket: socket}
+	f := &runFlags{workspace: workspace, socket: socket, apiKeyFile: apiKeyFile}
 	if err := applyConfigOverrides(cfg, f); err != nil {
 		fmt.Fprintf(stderr, "rodent-harness: %v\n", err)
 		return 1
@@ -321,7 +341,12 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: tools: %v\n", err)
 		return 1
 	}
-	keySet := os.Getenv(cfg.Model.APIKeyEnv) != ""
+	_, keySource, keyErr := harness.ResolveAPIKey(cfg)
+	keySet := keyErr == nil
+	if keyErr != nil && !errors.Is(keyErr, harness.ErrAPIKeyUnavailable) {
+		fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
+		return 1
+	}
 	toolNames := make([]string, 0, len(tools))
 	for _, t := range tools {
 		toolNames = append(toolNames, t.Name)
@@ -331,7 +356,8 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
 			"valid": true, "agent": cfg.Agent, "model": cfg.Model.Model, "base_url": cfg.Model.BaseURL,
-			"api_key_env": cfg.Model.APIKeyEnv, "api_key_set": keySet, "policy_socket": cfg.Policy.Socket,
+			"api_key_env": cfg.Model.APIKeyEnv, "api_key_file": cfg.Model.APIKeyFile,
+			"api_key_set": keySet, "api_key_source": keySource, "policy_socket": cfg.Policy.Socket,
 			"workspace": cfg.Workspace, "system_prompt_chars": len(prompt), "tools": toolNames,
 			"max_turns": cfg.Limits.MaxTurns, "max_tool_calls": cfg.Limits.MaxToolCalls,
 		})
@@ -340,11 +366,11 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "config OK: %s\n", configPath)
 	fmt.Fprintf(stdout, "  agent      %s\n", cfg.Agent)
 	fmt.Fprintf(stdout, "  model      %s @ %s\n", cfg.Model.Model, cfg.Model.BaseURL)
-	keyNote := "set"
+	keyNote := "set via " + keySource
 	if !keySet {
-		keyNote = "not set — required for run"
+		keyNote = "not set — required for run (use --api-key-file, $" + cfg.Model.APIKeyEnv + ", or " + harness.DefaultAPIKeyFile + ")"
 	}
-	fmt.Fprintf(stdout, "  api key    $%s (%s)\n", cfg.Model.APIKeyEnv, keyNote)
+	fmt.Fprintf(stdout, "  api key    %s\n", keyNote)
 	fmt.Fprintf(stdout, "  policy     unix:%s\n", cfg.Policy.Socket)
 	if cfg.Workspace != "" {
 		fmt.Fprintf(stdout, "  workspace  %s\n", cfg.Workspace)
@@ -391,9 +417,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: task is required (use --task, --task-file, or config.task)\n")
 		return 2
 	}
-	apiKey := os.Getenv(cfg.Model.APIKeyEnv)
-	if strings.TrimSpace(apiKey) == "" {
-		fmt.Fprintf(stderr, "rodent-harness: environment variable %s is not set (OpenCode Go API key; create one at https://opencode.ai/console)\n", cfg.Model.APIKeyEnv)
+	apiKey, _, keyErr := harness.ResolveAPIKey(cfg)
+	if keyErr != nil {
+		fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
 		return 1
 	}
 	if conn, dialErr := net.DialTimeout("unix", cfg.Policy.Socket, 500*time.Millisecond); dialErr != nil {

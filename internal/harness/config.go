@@ -51,6 +51,7 @@ type ModelConfig struct {
 	BaseURL        string   `json:"base_url,omitempty"`
 	Model          string   `json:"model,omitempty"`
 	APIKeyEnv      string   `json:"api_key_env,omitempty"`
+	APIKeyFile     string   `json:"api_key_file,omitempty"`
 	MaxTokens      int      `json:"max_tokens,omitempty"`
 	Temperature    *float64 `json:"temperature,omitempty"`
 	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
