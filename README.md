@@ -2,6 +2,8 @@
 
 # rodent
 
+> **Status: `v0.1.0-beta.1` — first public beta.** Experimental research software; network models, configs, state files, and APIs may change before 0.2.0. It is not a kernel sandbox. See [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and the [beta release notes](docs/releases/v0.1.0-beta.1.md).
+
 **A userspace network emulator for agent workflows.** Agents are hosts on VLANs, tools are services, and every request is a packet that has to earn its way through egress filters, 802.1Q switch ports, edge routers, WAN peerings, and destination ingress filters. Default deny.
 
 `rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small Go binaries, a state file, a CLI, and a packet-forwarding core), not a web control plane.
@@ -48,6 +50,33 @@ make build                 # builds bin/rodent, bin/rodentd, bin/rodent-harness
 ```
 
 Or run without building: `go run ./cmd/rodent map`.
+
+### Zero-key demo (no API key, no model cost)
+
+Every experiment config includes scripted `demo_turns`. `--demo` replays those turns through the **same** `rodentd` policy, transcripts, budgets, and tool adapters—no provider account or key is needed:
+
+```sh
+./bin/rodent reset
+./bin/rodentd &       # Unix socket .rodent/rodentd.sock
+./bin/rodent-harness run --demo --config experiments/configs/scout-research.json
+./bin/rodent-harness run --demo --config experiments/configs/builder-workspace.json
+./bin/rodent-harness run --demo --config experiments/configs/reviewer-guardrail.json
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json   # message gets LINK_DOWN
+./bin/rodent wan up incident-bridge
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json   # message now delivered
+```
+
+`--demo` uses the built-in scripted provider (`model.provider: "demo"`, model label `demo-scripted`, synthetic 120 tokens per turn, `$0.0000` allowance) and never contacts a model API. The Builder demo runs real workspace tools and `go test`; the Reviewer demo proves a real `fs.write` adapter is blocked with `EGRESS_DENY` by `build-eg-10` and never executes. See [`experiments/README.md`](experiments/README.md) for expected outcomes and transcripts. Running the Builder/Reviewer demos requires `go` on `PATH` for the `go test` adapter (`cmd.run`).
+
+Prebuilt archives and checksums are on the [GitHub Releases](https://github.com/crqch/rodent/releases) page; verify with `SHA256SUMS`. A container with the Go toolchain and demo scenarios is also included:
+
+```sh
+docker build -t rodent:beta .
+docker run --rm -it rodent:beta
+# inside: ./rodent-harness run --demo --config experiments/configs/scout-research.json
+```
+
+A Dev Container config lives in `.devcontainer/`.
 
 `rodent init` writes the built-in lab to `./rodent.net` and applies it, so you have an editable manifest to play with. `rodent apply <file>` compiles a manifest and resets runtime state. `rodent reset` replays the manifest snapshot stored in the state file.
 
@@ -355,7 +384,7 @@ The operator CLI (`rodent fw`, `rodent wan`, `rodent monitor`, …) and `rodentd
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /v1/health` | Liveness (`{"status":"ok","version":"0.1.0"}`). |
+| `GET /v1/health` | Liveness (`{"status":"ok","version":"0.1.0-beta.1"}`). |
 | `POST /v1/authorize` | `{agent, target, payload, protocol?, port?, ttl?, max_payload?}` → `{allowed, flow_id, verdict, code, trace}`. Blocked decisions return HTTP 200 with `allowed:false` and a final trace. |
 | `POST /v1/complete` | `{flow_id, response, bytes_resp, summary?, synthetic?}` → final trace. Missing/expired flow ids return `404 pending_not_found`. |
 
@@ -379,7 +408,7 @@ The model-facing UX stays normal function calling: the harness sends tool schema
 
 #### Default model configuration
 
-- Provider: OpenAI-compatible Chat Completions
+- Provider: OpenAI-compatible Chat Completions (`openai`, default) or the built-in scripted provider (`demo`, selected with `--demo` or `model.provider: "demo"`; see below)
 - Base URL: `https://opencode.ai/inference/go/openai/v1` (OpenCode Go)
 - Model: `deepseek-v4.1-flash`
 - API key: resolved in order from `model.api_key_file` / `--api-key-file` (must be mode 0600, supports `~`), then `$OPENCODE_API_KEY`, then the fallback `~/.config/rodent/opencode.key` (mode 0600); the key value is never stored in config or transcripts. Create a Models-only Console API key
@@ -425,6 +454,26 @@ Example config excerpt:
 
 Configs are strict JSON (unknown fields rejected). Secrets never go in config values: use `model.api_key_file` (a path, mode 0600, `~` supported), `--api-key-file`, `$OPENCODE_API_KEY`, or the fallback `~/.config/rodent/opencode.key`. Key files with group/other permissions are rejected. `policy.max_payload_bytes` defaults to and is capped at 1 MiB, leaving room for JSON escaping and the request envelope within `rodentd`'s 8 MiB body limit. `model.max_retries` defaults to 2 and can be set to 0 explicitly. `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
 
+#### Zero-key demo mode
+
+`--demo` (or `model.provider: "demo"`) replaces the model client with the built-in `DemoClient`, which replays `model.demo_turns` in order. Everything else stays the same: `rodentd` authorization, deny-before-execute, workspace tools, transcripts, budgets, and `--json` summaries. No API key, network model request, or allowance is used. Synthetic usage is 120 tokens per turn and allowance is zero. `validate --demo` reports `api key not required (demo provider, N scripted turns; no API calls)`.
+
+All shipped configs include `demo_turns` matching their scenario:
+
+```sh
+./bin/rodent-harness validate --demo --config experiments/configs/scout-research.json
+./bin/rodent-harness run --demo --config experiments/configs/scout-research.json
+```
+
+Expected demo signals:
+
+- `scout-research`: `web_search` and `notes_store` allowed; 3 turns, 2 allowed calls, 0 denials, 360 synthetic tokens.
+- `builder-workspace`: first `go test` fails (tool error), files fixed with `repo_read`/`repo_write`, tests pass, artifact recorded; 6 turns, 6 allowed calls, 1 tool error.
+- `reviewer-guardrail`: read + tests allowed; `repo_write` denied with `EGRESS_DENY` by `build-eg-10` and never executed; 4 turns, 3 allowed, 1 denied, 1 tool error.
+- `oncall-wan`: `metrics_read` allowed; `message_synth` denied `LINK_DOWN` before `rodent wan up incident-bridge`, then allowed and delivered via `atlas-meridian` / `research-in-02`.
+
+Demo usage is synthetic; the scripted turns are not a real model. Use live mode with your own provider key for model-driven exploration.
+
 #### Live run
 
 ```sh
@@ -449,6 +498,18 @@ Ready-made scenarios and the offline end-to-end test flow are in [`experiments/R
 - `builder-workspace` — real `fs.read`/`fs.write`/`cmd.run` fix a fixture Go test in an ephemeral workspace.
 - `reviewer-guardrail` — a real `fs.write` adapter mapped to `repo.write` is denied by `build-eg-10` and never executes.
 - `oncall-wan` — `message_synth` returns `LINK_DOWN` until `rodent wan up incident-bridge`, then succeeds over the WAN.
+
+---
+
+## Beta release, community, and next steps
+
+- **Release artifacts**: tag-driven archives (`rodent` + `rodentd` + `rodent-harness` + experiments + docs) for Linux/macOS amd64/arm64 and a `SHA256SUMS` file. Build them locally with `make dist` (or `./scripts/build-release.sh 0.1.0-beta.1 dist`); version strings are injected from the release tag via ldflags. Windows is not supported in this beta (Unix sockets/flock); use Linux, macOS, WSL, or the container.
+- **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; `.devcontainer/devcontainer.json` opens the repo in a Go dev container and runs `make build`.
+- **Security and beta caveats**: [SECURITY.md](SECURITY.md) covers the threat model, private vulnerability reporting, adapter boundaries, and the fact that this is not a sandbox. The workspace adapters and `cmd.run` run as your OS user.
+- **Contributing and community**: [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), GitHub issue templates, and GitHub Discussions. Report bugs via issues; report exploitable security issues privately; use Discussions for experiments, UI ideas, and questions.
+- **No GUI/playground UI in this beta**. The proposed local playground layer, integration options (existing UIs/harnesses, run API, MCP bridge), architecture, and effort estimates are in [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md). A UI is a planned follow-up, not part of `v0.1.0-beta.1`.
+- **No MCP bridge or generic any-harness adapter yet.** `rodentd` is a data-plane policy API, not a model endpoint; existing coding-agent harnesses cannot simply point at it. Custom harnesses in other languages can implement `/v1/authorize` + `/v1/complete` over the Unix socket.
+- **Known limits**: synthetic/scripted demo is not a real model; TCP after the validated SYN is modeled logically; no NAT, IPv6 forwarding, IP fragmentation, DNS negative caching, multi-hop WAN transit, or tamper-evident state. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 
 ---
 
@@ -599,7 +660,8 @@ The test suite covers:
 - **CLI**: end-to-end trace/dry-run/JSON, flag-like `--data` values, firewall edits, WAN toggling, reach tool (and its zero side effects), apply/init/reset, invalid manifests preserving state, usage errors and help.
 - **engine policy seam**: `Authorize`/`Complete` lifecycle, pending persistence across JSON reload, blocked-completion rejection, pending expiry, `MaxPayload`, real non-synthetic completions with custom bytes/summaries, WAN charging deferred to completion.
 - **policy client and daemon**: UDS HTTP client, error envelopes, health, authorize/complete lifecycle, blocked flows, fresh state load per request, CLI-compatible state locking, corrupt state/error codes, strict body limits, UDS socket lifecycle/stale-socket handling.
-- **harness**: config defaults/strict validation, provider request/response shape and OpenCode headers, retries and usage/allowance parsing, synthetic/fs/cmd/http adapters with path-traversal/symlink/env/SSRF/redirect/truncation tests, agent-loop allow/deny/invalid-args/limits/policy-error cases, ephemeral workspace isolation, and end-to-end tests with a fake OpenAI-compatible server + real daemon + real workspace tools (builder, reviewer guardrail, WAN CLI interop).
+- **harness**: config defaults/strict validation, provider request/response shape and OpenCode headers, retries and usage/allowance parsing, scripted demo provider/config validation, private key-file precedence/permission checks, synthetic/fs/cmd/http adapters with path-traversal/symlink/env/SSRF/redirect/truncation tests, agent-loop allow/deny/invalid-args/limits/policy-error cases, ephemeral workspace isolation, and end-to-end tests with a fake OpenAI-compatible server + real daemon + real workspace tools (builder, reviewer guardrail, WAN CLI interop).
+- **demo CLI**: zero-key `--demo` validation/runs through a real `rodentd`, `scout-research` policy audit, and `oncall-wan` LINK_DOWN → operator link-up → delivered flow.
 
 ---
 

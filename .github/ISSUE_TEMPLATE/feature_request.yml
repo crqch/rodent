@@ -1,0 +1,47 @@
+name: Feature or experiment idea
+description: Suggest a capability, a tool adapter, a UI idea, or a new network experiment.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        rodent is an early experiment. Concrete scenarios and small, testable proposals are especially helpful.
+        For open-ended questions or show-and-tell, consider starting a GitHub Discussion instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Network emulator (VLAN/WAN/firewall/DNS/engine)
+        - Harness / policy gate
+        - Tool adapters
+        - Demo mode / onboarding
+        - UI layer / playground
+        - External harness or MCP integration
+        - Experiments / new scenarios
+        - Docs / community / release
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or exploration would this enable?
+      description: Describe the person and situation, not only the proposed implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or experiment
+      description: What should happen? Which agent(s), sites, tools, policies, or allow/deny outcomes are involved?
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety and policy boundary
+      description: Does this touch real side effects, tool execution, secrets, admin APIs, the data-plane boundary, or external harnesses? How should it stay safe by default?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)

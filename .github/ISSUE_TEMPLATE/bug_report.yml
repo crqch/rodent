@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a reproducible problem in rodent, rodentd, rodent-harness, or the experiments.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping test the rodent beta. Please remove API keys, tokens, and private data from all logs and configs.
+
+        **Security issue?** Do not open a public issue. Use private vulnerability reporting from the repository Security tab as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `rodent version`, `rodentd --version`, or `rodent-harness version`, plus OS/architecture.
+      placeholder: "0.1.0-beta.1, Linux arm64"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - rodent CLI / emulator
+        - rodentd gateway
+        - rodent-harness loop
+        - provider / demo mode
+        - tool adapters (fs.*, cmd.run, http.fetch, synthetic)
+        - experiments / fixture
+        - docs / release packaging
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the command/config and the actual result. Redact secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Exact commands, config snippet, or scenario. Mention whether it reproduces with `--demo`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / transcript excerpts
+      description: Trim to the relevant lines and remove API keys, tokens, and personal data.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed API keys, tokens, and private data from this report.
+          required: true
+        - label: This is not a security vulnerability (if it is, I will report it privately per SECURITY.md).
+          required: true
