@@ -142,7 +142,12 @@ trace in the tool result), or `"none"` (generic `network_blocked` error).
 `max_total_tokens` uses the `usage.total_tokens` reported by the provider.
 `max_allowance_usd` sums `usage.opencode.allowance` when present (OpenCode Go).
 Zero disables the token/allowance caps. Hitting any limit stops the run with
-`status: "limit_exceeded"`, exit code 1, and a `run_end` record.
+`status: "limit_exceeded"`, exit code 1, and a `run_end` record. Tool calls
+requested on the final allowed model turn are not authorized or executed once
+no turn remains to consume their results. If the wall-clock limit expires
+while an allowed adapter is running, `Complete` still uses a short independent
+timeout and the transcript records the executed `tool_result` (and any
+completion error) before the run exits.
 
 ## Comparing runs
 

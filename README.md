@@ -344,7 +344,7 @@ rodent-harness (loop · provider client · policy client · tool adapters · tra
 workspace files / allowlisted commands / allowlisted HTTP / synthetic replies
 ```
 
-The operator CLI (`rodent fw`, `rodent wan`, `rodent monitor`, …) and `rodentd` share `.rodent/state.json` and `<state>.lock`. `rodentd` loads state fresh under `flock` for every request and writes it atomically, so you can change a firewall rule or bring up a WAN link while the daemon is running; the next harness request sees the change. Pending authorizations live in the state file with a two-minute expiry.
+The operator CLI (`rodent fw`, `rodent wan`, `rodent monitor`, …) and `rodentd` share `.rodent/state.json` and `<state>.lock`. `rodentd` loads state fresh under `flock` for every request and writes it atomically, so you can change a firewall rule or bring up a WAN link while the daemon is running; the next harness request sees the change. Pending authorizations live in the state file with a ten-minute expiry (capped at 128 entries). Avoid running `rodent reset`/`apply` while a real tool call is in flight: both clear pending authorizations, so the eventual completion is rejected (the harness records the orphaned execution in its transcript and fails the run).
 
 ### `rodentd` data-plane API
 
@@ -423,7 +423,7 @@ Example config excerpt:
 }
 ```
 
-Configs are strict JSON (unknown fields rejected). `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
+Configs are strict JSON (unknown fields rejected). `policy.max_payload_bytes` defaults to and is capped at 1 MiB, leaving room for JSON escaping and the request envelope within `rodentd`'s 8 MiB body limit. `model.max_retries` defaults to 2 and can be set to 0 explicitly. `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
 
 #### Live run
 
@@ -436,7 +436,7 @@ export OPENCODE_API_KEY=oc_sk_...
 ./bin/rodent-harness run --config experiments/configs/scout-research.json
 ```
 
-Run from the repository root. Each run writes a JSONL audit transcript to `.rodent/runs/<run-id>.jsonl` (ignored by git) containing `run_start`, `model_response`, `policy_decision`, `tool_result`, `policy_complete`, `tool_error`, and `run_end` records. Tool calls are bounded by `limits`; exceeding turns, tool calls, wall clock, total tokens, or OpenCode allowance stops the run with `status: "limit_exceeded"`. Exit codes: `0` completed (even with denied tool calls), `1` runtime/config/limit error, `2` usage error. `--json` prints only the run summary.
+Run from the repository root. Each run writes a JSONL audit transcript to `.rodent/runs/<run-id>.jsonl` (ignored by git) containing `run_start`, `model_response`, `policy_decision`, `tool_result`, `policy_complete`, `tool_error`, and `run_end` records. Tool calls are bounded by `limits`; exceeding turns, tool calls, wall clock, total tokens, or OpenCode allowance stops the run with `status: "limit_exceeded"`. If the final allowed model turn requests tools, the harness refuses to execute them because no turn remains to consume the results. Completion calls use an independent bounded timeout so a wall-clock cutoff during a tool cannot erase the audit record of an adapter that already ran. Exit codes: `0` completed (even with denied tool calls), `1` runtime/config/limit error, `2` usage error. `--json` prints only the run summary.
 
 Ready-made scenarios and the offline end-to-end test flow are in [`experiments/README.md`](experiments/README.md):
 
@@ -546,7 +546,7 @@ No third-party Go modules are used.
 6. If the destination is on another LAN, consult the edge router's RIB (`BuildRIB`): connected VLAN prefixes plus peer prefixes from active WAN links. Lookup is longest prefix with connected-route preference. If there is no route, distinguish a withdrawn/down peering (`LINK_DOWN`) from a missing peering (`NO_ROUTE`).
 7. For same-site inter-VLAN traffic: evaluate destination ingress, then `NextHopFrame` rewrites L2 headers, changes the VLAN tag, decrements TTL, and recomputes the IPv4 checksum. For cross-site traffic: the source edge router pushes a TTL-decremented, untagged frame addressed to the peer overlay, the WAN step records transit, the destination edge evaluates ingress, then rewrites and forwards into the destination VLAN. A TTL that reaches zero before forwarding produces `TTL_EXCEEDED` (and a WAN transit is charged if the SYN already crossed the link).
 8. The destination switch forwards to the host's access port. The listener check rejects a protocol/port with no listener (`PORT_UNREACHABLE`) even if firewall rules allowed it.
-9. Up to that point the engine has been running `Authorize`: an allowed request is stored in `runtime.pending` with its trace and expires after two minutes; a blocked request is already final (event appended, no flow). For `rodent trace`, the wrapper now synthesizes the tool template reply and calls `Complete`. For `rodent-harness`, the harness runs the real adapter in between and calls `Complete` with the real byte count and summary.
+9. Up to that point the engine has been running `Authorize`: an allowed request is stored in `runtime.pending` with its trace and expires after ten minutes (capped at 128 pending flows); a blocked request is already final (event appended, no flow). For `rodent trace`, the wrapper now synthesizes the tool template reply and calls `Complete`. For `rodent-harness`, the harness runs the real adapter in between and calls `Complete` with the real byte count and summary.
 10. `Complete` removes the pending record, updates return-path FDB/ARP learning, appends TCP/UDP, SVC and CT steps, inserts an `ESTABLISHED` flow (5 minute expiry, capped at 200), updates WAN counters, and appends the delivered event.
 11. Save state atomically (temp file + rename, mode 0644) unless `--dry-run`, release the lock, and render the trace.
 
@@ -556,7 +556,7 @@ No third-party Go modules are used.
 
 - `manifest_name`, `manifest_text` snapshot, `applied_at`;
 - the compiled topology, including rule hit counters and link statuses;
-- runtime tables: `fdb`, `arp`, `flows` (conntrack), `events` (ring of 500), `dns_cache` (positive answers), `link_stats` (flows, packets, bytes), `pending` (authorized flows awaiting `Complete`, 2 minute expiry), and monotonically increasing flow/event counters.
+- runtime tables: `fdb`, `arp`, `flows` (conntrack), `events` (ring of 500), `dns_cache` (positive answers), `link_stats` (flows, packets, bytes), `pending` (authorized flows awaiting `Complete`, 10 minute expiry, max 128), and monotonically increasing flow/event counters.
 
 Concurrency is handled with an advisory exclusive lock on `<state>.lock`; mutations are serialized. `rodentd` acquires the same lock, reloads state for each data-plane request, and saves atomically, so operator CLI commands and a running daemon stay consistent. `rodent monitor` takes no lock, relies on atomic replacement, detects counter rewinds after `reset`/`apply`, and prints a marker before following the new log. Timers are logical: expired flows, pending authorizations, and DNS cache entries are pruned whenever a command or request loads and uses the engine, not by a background sweeper. With a fixed clock (as in tests), everything is deterministic.
 
