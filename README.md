@@ -6,13 +6,13 @@
 
 **A userspace network emulator for agent workflows.** Agents are hosts on VLANs, tools are services, and every request is a packet that has to earn its way through egress filters, 802.1Q switch ports, edge routers, WAN peerings, and destination ingress filters. Default deny.
 
-`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small Go binaries, a state file, a CLI, and a packet-forwarding core), not a hosted web control plane. A local-only loopback playground (`rodent-harness ui`) ships on `master` for watching the causal chain; see [docs/PLAYGROUND.md](docs/PLAYGROUND.md).
+`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small Go binaries, a state file, a CLI, and a packet-forwarding core), not a hosted web control plane. A local-only loopback harness workbench (`rodent-harness ui`) ships on `master` for configuring and running harness configs and watching the causal chain; see [docs/WORKBENCH.md](docs/WORKBENCH.md).
 
 The repository contains three cooperating binaries:
 
 - **`rodent`** — the emulator and operator CLI: topology, trace, firewall, WAN, DNS, conntrack, reachability, monitor.
 - **`rodentd`** — a Unix-socket data-plane gateway. Harnesses can submit `authorize`/`complete` requests; admin operations stay in the operator CLI.
-- **`rodent-harness`** — an LLM agent loop (OpenCode Go / OpenAI-compatible Chat Completions by default) that turns model tool calls into network requests and executes real tool adapters only after `rodentd` allows the flow. Also serves the local playground UI (`rodent-harness ui`).
+- **`rodent-harness`** — an LLM agent loop (OpenCode Go / OpenAI-compatible Chat Completions by default) that turns model tool calls into network requests and executes real tool adapters only after `rodentd` allows the flow. Also serves the local harness workbench UI (`rodent-harness ui`).
 
 ```
 $ rodent trace scout web.search --data "rust async runtimes"
@@ -68,9 +68,9 @@ Every experiment config includes scripted `demo_turns`. `--demo` replays those t
 
 `--demo` uses the built-in scripted provider (`model.provider: "demo"`, model label `demo-scripted`, synthetic 120 tokens per turn, `$0.0000` allowance) and never contacts a model API. The Builder demo runs real workspace tools and `go test`; the Reviewer demo proves a real `fs.write` adapter is blocked with `EGRESS_DENY` by `build-eg-10` and never executes. See [`experiments/README.md`](experiments/README.md) for expected outcomes and transcripts. Running the Builder/Reviewer demos requires `go` on `PATH` for the `go test` adapter (`cmd.run`).
 
-### Local UI playground (zero-key tour)
+### Local harness workbench (`rodent-harness ui`)
 
-`rodent-harness ui` serves a local-only, single-user web bench on `127.0.0.1` with a printed session link. It drives the same harness loop and `rodentd` policy, offers Demo (no key) and Live modes, renders the live causal timeline (model turn → tool call → policy decision/rule/trace → adapter result → final answer), reconstructs run history from `.rodent/runs/*.jsonl`, and adds read-only Network and Reachability tabs:
+`rodent-harness ui` serves a local-only, single-user harness workbench on `127.0.0.1` with a printed session link. It drives the same harness loop and `rodentd` policy, and turns the four experiment configs into read-only starter templates. Duplicate a template (or start a new config) to edit the agent, task, inline system prompt, model/provider, demo turns, tools/adapters, limits, and relative workspace, then save it to `.rodent/configs/<id>.json` (a strict CLI-runnable harness config), import/export JSON, and run the draft inline or the saved config in Demo or Live mode. The editor also includes the live causal timeline (model turn → tool call → policy decision/rule/trace → adapter result → final answer), run history from `.rodent/runs/*.jsonl`, and read-only Network and Reachability tabs:
 
 ```sh
 ./bin/rodent reset
@@ -79,7 +79,7 @@ Every experiment config includes scripted `demo_turns`. `--demo` replays those t
 # open the printed http://127.0.0.1:<port>/?token=... URL
 ```
 
-Run it from the repository (or extracted release archive) root so `experiments/scenarios.json` and the fixture workspace resolve. To change WAN or firewall state, use the CLI (for example `rodent wan up incident-bridge`) and rerun the On-call scenario in the UI. Keys stay server-side and the UI adds no admin endpoints to `rodentd`. See [docs/PLAYGROUND.md](docs/PLAYGROUND.md) for scenarios, flags, API shape, and the security model.
+Defaults: config library `.rodent/configs` (`--config-root`), starter templates from `experiments/scenarios.json` (`--scenario-root`), and allowed config workspaces relative to the current directory (`--workspace-root`). Run it from the repository (or extracted release archive) root so the fixture workspace resolves. API keys stay server-side (env var or `~/.config/rodent/opencode.key`); key-file/system-prompt-file paths and arbitrary config/socket paths are not accepted from the browser, and the UI adds no admin endpoints to `rodentd`. To change WAN or firewall state, use the CLI (for example `rodent wan up incident-bridge`) and rerun an On-call config in the UI. See [docs/WORKBENCH.md](docs/WORKBENCH.md) for config rules, flags, API shape, and the security model.
 
 Prebuilt archives and checksums are on the [GitHub Releases](https://github.com/crqch/rodent/releases) page; verify with `SHA256SUMS`. A container with the Go toolchain and demo scenarios is also included:
 
@@ -523,7 +523,7 @@ Ready-made scenarios and the offline end-to-end test flow are in [`experiments/R
 - **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; `.devcontainer/devcontainer.json` opens the repo in a Go dev container and runs `make build`.
 - **Security and beta caveats**: [SECURITY.md](SECURITY.md) covers the threat model, private vulnerability reporting, adapter boundaries, and the fact that this is not a sandbox. The workspace adapters and `cmd.run` run as your OS user.
 - **Contributing and community**: [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), GitHub issue templates, and GitHub Discussions. Report bugs via issues; report exploitable security issues privately; use Discussions for experiments, UI ideas, and questions.
-- **Local UI playground (`rodent-harness ui`)**: added after `v0.1.0-beta.1` on `master`; see [docs/PLAYGROUND.md](docs/PLAYGROUND.md). It is loopback-only and read-only for network policy (operator CLI remains the authority). The original design research, integration options (existing UIs/harnesses, run API, MCP bridge), and effort estimates remain in [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md).
+- **Local harness workbench (`rodent-harness ui`)**: added after `v0.1.0-beta.1` on `master`; see [docs/WORKBENCH.md](docs/WORKBENCH.md). It provides a managed config library, read-only starter templates, full config editing, JSON import/export, and inline demo/live runs. It is loopback-only and read-only for network policy (operator CLI remains the authority). The original design research, integration options (existing UIs/harnesses, run API, MCP bridge), and effort estimates remain in [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md).
 - **No MCP bridge or generic any-harness adapter yet.** `rodentd` is a data-plane policy API, not a model endpoint; existing coding-agent harnesses cannot simply point at it. Custom harnesses in other languages can implement `/v1/authorize` + `/v1/complete` over the Unix socket.
 - **Known limits**: synthetic/scripted demo is not a real model; TCP after the validated SYN is modeled logically; no NAT, IPv6 forwarding, IP fragmentation, DNS negative caching, multi-hop WAN transit, or tamper-evident state. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 

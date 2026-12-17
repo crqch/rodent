@@ -56,15 +56,19 @@ These are the intended guarantees for this beta:
   (`OPENCODE_API_KEY` by default), or `~/.config/rodent/opencode.key`. Key
   files with group/other permissions are rejected; key values are never
   logged or written to transcripts. The model never receives the key.
-- **Local UI playground stays local and server-side.** `rodent-harness ui`
-  binds loopback only, accepts only scenario ids/tasks/modes (the browser cannot
-  choose config or socket paths), exchanges a random printed token for an
-  `HttpOnly`, `SameSite=Strict` cookie, rejects cross-origin/cross-site
-  requests, requires `X-Rodent-Request: 1` on POSTs, and serves a strict
-  self-only CSP. API keys remain in the Go process and are never returned to
-  the browser; run views and health expose only a boolean and non-secret source
-  label. The browser is limited to the scenario allowlist and cannot edit
-  policies or WAN state.
+- **Local harness workbench stays local and server-side.** `rodent-harness ui`
+  binds loopback only, exchanges a random printed token for an `HttpOnly`,
+  `SameSite=Strict` cookie, rejects cross-origin/cross-site requests, requires
+  `X-Rodent-Request: 1` on mutating requests, bounds strict JSON bodies, and
+  serves a strict self-only CSP. Config documents from the browser may set
+  agent/prompt/model, tools/adapters, limits, and a **relative** workspace
+  contained in `--workspace-root` (symlinks leaving the root are rejected).
+  They may not set `policy.socket`, `transcript_dir`, `system_prompt_file`, or
+  `model.api_key_file`; config files are slug-named `<id>.json` under
+  `--config-root`, and starter template IDs are reserved. API keys remain in
+  the Go process and are never returned to the browser; validation/health
+  expose only a boolean and non-secret source label. The browser cannot edit
+  firewall rules, links, or lab state.
 
 ## Important limitations (not vulnerabilities)
 
@@ -92,14 +96,16 @@ These are the intended guarantees for this beta:
   app; paid/Go models are required for external harnesses.
 - **Windows is unsupported** in `0.1.x` (Unix sockets, `flock`, process
   groups). Use Linux, macOS, WSL, or the container.
-- **No hosted dashboard or MCP bridge.** The local playground is a loopback
-  single-user bench, not a remote service, and it adds no admin endpoints to
+- **No hosted dashboard or MCP bridge.** The local workbench is a loopback
+  single-user tool, not a remote service, and it adds no admin endpoints to
   `rodentd`. `rodentd` is not a model endpoint, and existing coding harnesses
   cannot be made policy-enforced by pointing them at it.
-- **The playground shares your user's authority.** `fs.*` and `cmd.run`
-  adapters launched from the UI run as your OS user, just like the CLI; do not
-  expose the loopback server to untrusted machines or users. See
-  [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md).
+- **The workbench shares your user's authority.** `fs.*` and `cmd.run`
+  adapters launched from the UI run as your OS user, just like the CLI, and
+  the local operator can edit model endpoints, tool allowlists, and workspaces
+  inside `--workspace-root` — the same authority as editing a config file. Do
+  not expose the loopback server to untrusted machines or users. See
+  [`docs/WORKBENCH.md`](docs/WORKBENCH.md).
 
 ## Adapter security notes
 

@@ -1,10 +1,11 @@
 # UI layer proposal for `rodent-harness` (v0.1 beta research)
 
-Status: design research; the recommended local-only playground was implemented
-after `v0.1.0-beta.1` as `rodent-harness ui` (see
-[`docs/PLAYGROUND.md`](PLAYGROUND.md)). This document preserves the original
-investigation, rejected options, and roadmap. Audience: creative explorers and
-future UI contributors.
+Status: design research; the recommended local-only UI was implemented after
+`v0.1.0-beta.1` as `rodent-harness ui`, then expanded into the harness
+workbench with a managed config library, template duplication, import/export,
+and inline runs (see [`docs/WORKBENCH.md`](WORKBENCH.md)). This document
+preserves the original investigation, rejected options, and roadmap. Audience:
+creative explorers and future UI contributors.
 
 ## 1. Problem and audience
 

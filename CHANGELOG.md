@@ -11,26 +11,39 @@ before `0.2.0`.
 
 ### Added
 
-- **Local UI playground (`rodent-harness ui`)**: loopback-only single-user web
-  bench with an embedded, self-hosted frontend (no Node/CDN). Scenario gallery
-  from `experiments/scenarios.json`, Demo/Live provider toggle (keys stay
-  server-side), live causal timeline joining model turns → tool calls → policy
-  decisions/rule/trace layers → adapter results → final answer, cancel support,
-  run history reconstructed from `.rodent/runs/*.jsonl`, read-only Network and
-  Reachability tabs, and `interrupted` display for transcripts missing
-  `run_end`.
-- **Playground API** (`/api/v1/health`, `/scenarios`, `/runs`, `/runs/{id}`,
-  `/runs/{id}/events`, `/runs/{id}/cancel`, `/state`, `/reach`) with one
-  serialized active run, strict request validation, JSON error envelopes,
-  session-link token exchanged for an `HttpOnly`/`SameSite=Strict` cookie,
-  loopback `Host`/`Origin` and `X-Rodent-Request` checks, strict CSP, and DOM
-  text-only rendering of untrusted model/tool/trace data.
+- **Local harness workbench (`rodent-harness ui`)**: loopback-only single-user
+  web workbench with an embedded, self-hosted frontend (no Node/CDN). It adds a
+  managed config library (`--config-root`, default `.rodent/configs`), read-only
+  starter templates from `experiments/scenarios.json`, and a full config editor
+  for agent/task/system prompt, model/provider and demo turns, tools/adapters
+  (`synthetic`, `fs.*`, `cmd.run`, `http.fetch`), limits, relative workspace,
+  denial detail, and user agent. Supports New config, Duplicate/Revert/Save,
+  inline delete confirmation, JSON import/export as strict CLI-runnable configs,
+  and inline or saved runs in Demo/Live mode. Includes the live causal timeline
+  (model turns → tool calls → policy decisions/rule/trace layers → adapter
+  results → final answer), cancel support, transcript-reconstructed run
+  history, and read-only Network and Reachability tabs.
+- **Workbench config API** (`GET/POST /api/v1/configs`,
+  `GET/PUT/DELETE /api/v1/configs/{id}`, `/configs/validate`,
+  `/configs/export`) plus inline `config` and `config_id` support on
+  `POST /api/v1/runs` (`scenario_id` remains a legacy alias). Strict decoding
+  rejects unknown fields; validation reports per-config key availability and
+  demo/live readiness. Config IDs are slug filenames; template IDs are
+  reserved; workspace paths must resolve inside `--workspace-root` (symlink and
+  traversal escapes rejected); `system_prompt_file`, `model.api_key_file`,
+  `policy.socket`, and `transcript_dir` stay server-side/CLI and are not
+  editable from the browser.
+- **Security and session model**: session-link token exchanged for an
+  `HttpOnly`/`SameSite=Strict` cookie, loopback `Host`/`Origin` checks,
+  `X-Rodent-Request: 1` on all mutating methods, bounded strict JSON bodies,
+  strict CSP, DOM text-only rendering of untrusted model/tool/trace data, and
+  API keys never exposed in responses or transcripts.
 - **Additive harness hooks**: `Runner.EventSink` for live transcript-record
-  observers and `RunOptions.Labels` stored in `run_start` (used for scenario
-  ids/titles and demo/live mode); `policy.SocketClient.Health` for daemon
-  preflight. `rodentd` and its data-plane endpoints are unchanged.
-- **Docs**: [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md) covering quickstart,
-  flags, scenario registry, local API, security model, and known gaps.
+  observers, `RunOptions.Labels` stored in `run_start`, `harness.ParseConfig`
+  for strict in-memory config validation, and `policy.SocketClient.Health` for
+  daemon preflight. `rodentd` and its data-plane endpoints are unchanged.
+- **Docs**: [`docs/WORKBENCH.md`](docs/WORKBENCH.md) covering quickstart,
+  flags, config rules, local API, security model, and known gaps.
 
 ## [0.1.0-beta.1] - 2026-12-17
 
