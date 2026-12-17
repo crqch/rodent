@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Stdout};
 use std::path::Path;
@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor;
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -58,11 +59,7 @@ enum DisplayItem {
     Assistant {
         turn: i64,
         text: String,
-        model: String,
         streaming: bool,
-        latency_ms: Option<i64>,
-        usage: Option<Usage>,
-        tool_calls: Vec<ToolCall>,
     },
     ToolCall {
         turn: i64,
@@ -115,6 +112,9 @@ pub struct App {
     transcript_path: Option<String>,
     last_summary: Option<RunSummary>,
     focus_tool: Option<usize>,
+    expanded_items: HashSet<usize>,
+    line_owners: Vec<Option<usize>>,
+    transcript_area: Rect,
     show_help: bool,
     scroll: usize,
     max_scroll: usize,
@@ -171,6 +171,9 @@ impl App {
             transcript_path: None,
             last_summary: None,
             focus_tool: None,
+            expanded_items: HashSet::new(),
+            line_owners: Vec::new(),
+            transcript_area: Rect::new(0, 0, 0, 0),
             show_help: false,
             scroll: 0,
             max_scroll: 0,
@@ -196,6 +199,8 @@ impl App {
     fn load_session_history(&mut self, session: &SessionFile) {
         self.items.clear();
         self.focus_tool = None;
+        self.expanded_items.clear();
+        self.line_owners.clear();
         self.last_summary = None;
         self.transcript_path = None;
         self.scroll = usize::MAX;
@@ -495,11 +500,7 @@ impl App {
                     self.items.push(DisplayItem::Assistant {
                         turn,
                         text,
-                        model: self.model_name.clone(),
                         streaming: true,
-                        latency_ms: None,
-                        usage: None,
-                        tool_calls: Vec::new(),
                     });
                 }
                 self.follow();
@@ -577,33 +578,19 @@ impl App {
     fn on_model_response(&mut self, ev: ModelResponseEvent) {
         if let Some(idx) = self.find_assistant_for_turn(ev.turn) {
             if let DisplayItem::Assistant {
-                text,
-                model,
-                streaming,
-                latency_ms,
-                usage,
-                tool_calls,
-                ..
+                text, streaming, ..
             } = &mut self.items[idx]
             {
                 if !ev.content.is_empty() || text.is_empty() {
                     *text = ev.content.clone();
                 }
-                *model = self.model_name.clone();
                 *streaming = false;
-                *latency_ms = Some(ev.latency_ms);
-                *usage = Some(ev.usage.clone());
-                *tool_calls = ev.tool_calls.clone();
             }
         } else {
             self.items.push(DisplayItem::Assistant {
                 turn: ev.turn,
                 text: ev.content.clone(),
-                model: self.model_name.clone(),
                 streaming: false,
-                latency_ms: Some(ev.latency_ms),
-                usage: Some(ev.usage.clone()),
-                tool_calls: ev.tool_calls.clone(),
             });
         }
         for (i, call) in ev.tool_calls.iter().enumerate() {
@@ -1004,7 +991,17 @@ impl App {
             KeyCode::BackTab => self.cycle_tool(false),
             KeyCode::Char('j') | KeyCode::Char('J') if ctrl => self.insert_newline(),
             KeyCode::Enter if alt || shift => self.insert_newline(),
-            KeyCode::Enter => self.handle_submit().await,
+            KeyCode::Enter => {
+                if self.input.is_empty()
+                    && !self.running
+                    && let Some(idx) = self.focus_tool
+                    && matches!(self.items.get(idx), Some(DisplayItem::ToolCall { .. }))
+                {
+                    self.toggle_expanded(idx);
+                } else {
+                    self.handle_submit().await;
+                }
+            }
             KeyCode::Char('u') | KeyCode::Char('U') if ctrl => {
                 self.input.clear();
                 self.cursor = 0;
@@ -1085,6 +1082,68 @@ impl App {
         self.insert_text(text);
     }
 
+    fn toggle_expanded(&mut self, idx: usize) {
+        if !self.expanded_items.insert(idx) {
+            self.expanded_items.remove(&idx);
+        }
+        // Keep the clicked row anchored instead of jumping to the bottom.
+        self.auto_scroll = false;
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.show_help {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.show_help = false;
+            }
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let area = self.transcript_area;
+                if area.width == 0 || area.height == 0 {
+                    return;
+                }
+                if mouse.column < area.x
+                    || mouse.column >= area.x.saturating_add(area.width)
+                    || mouse.row < area.y
+                    || mouse.row >= area.y.saturating_add(area.height)
+                {
+                    return;
+                }
+                let row = (mouse.row - area.y) as usize;
+                let line_idx = self.scroll.saturating_add(row);
+                let Some(owner) = self.line_owners.get(line_idx).copied().flatten() else {
+                    return;
+                };
+                let is_tool = matches!(self.items.get(owner), Some(DisplayItem::ToolCall { .. }));
+                let is_run_end = matches!(self.items.get(owner), Some(DisplayItem::RunEnd { .. }));
+                if !is_tool && !is_run_end {
+                    return;
+                }
+                self.toggle_expanded(owner);
+                if is_tool && self.expanded_items.contains(&owner) {
+                    self.focus_tool = Some(owner);
+                } else {
+                    self.focus_tool = None;
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                self.auto_scroll = false;
+                self.scroll = self.scroll.saturating_sub(3);
+            }
+            MouseEventKind::ScrollDown => {
+                let next = self.scroll.saturating_add(3);
+                if next >= self.max_scroll {
+                    self.auto_scroll = true;
+                    self.scroll = self.max_scroll;
+                } else {
+                    self.scroll = next;
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         if area.width < 12 || area.height < 7 {
@@ -1123,14 +1182,6 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        let host = self
-            .base_url
-            .split("://")
-            .nth(1)
-            .unwrap_or(&self.base_url)
-            .split('/')
-            .next()
-            .unwrap_or(&self.base_url);
         let status_text = if self.running {
             if self.cancel_requested {
                 "stopping"
@@ -1148,8 +1199,8 @@ impl App {
         let line = Line::from(vec![
             Span::styled(" rodent-agent ", self.style(Color::Cyan, true)),
             Span::raw(format!(
-                "· agent {} · model {} @ {} · rodentd {} · key {} · ",
-                self.agent_name, self.model_name, host, self.daemon_label, self.key_source
+                "· {} · {} · rodentd {} · ",
+                self.agent_name, self.model_name, self.daemon_label
             )),
             Span::styled(status_text, status_style),
         ]);
@@ -1161,30 +1212,9 @@ impl App {
             self.draw_help(frame, area);
             return;
         }
-        let detail_active = self
-            .focus_tool
-            .and_then(|idx| self.items.get(idx))
-            .is_some_and(|item| matches!(item, DisplayItem::ToolCall { .. }));
-        let content_area = if detail_active {
-            let parts = if area.width >= 100 {
-                Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-                    .split(area)
-            } else {
-                Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-                    .split(area)
-            };
-            self.draw_detail(frame, parts[1]);
-            parts[0]
-        } else {
-            area
-        };
-        let width = content_area.width.saturating_sub(2).max(1) as usize;
-        let height = content_area.height.max(1) as usize;
-        let lines = self.build_transcript_lines(width);
+        let width = area.width.saturating_sub(2).max(1) as usize;
+        let height = area.height.max(1) as usize;
+        let (lines, owners) = self.build_transcript_lines(width);
         self.max_scroll = lines.len().saturating_sub(height);
         if self.auto_scroll {
             self.scroll = self.max_scroll;
@@ -1192,11 +1222,13 @@ impl App {
             self.scroll = self.scroll.min(self.max_scroll);
         }
         let inner = Rect {
-            x: content_area.x + u16::from(content_area.width > 2),
-            y: content_area.y,
-            width: content_area.width.saturating_sub(2),
-            height: content_area.height,
+            x: area.x + u16::from(area.width > 2),
+            y: area.y,
+            width: area.width.saturating_sub(2),
+            height: area.height,
         };
+        self.line_owners = owners;
+        self.transcript_area = inner;
         if inner.width == 0 || inner.height == 0 {
             return;
         }
@@ -1214,10 +1246,14 @@ impl App {
         )));
         lines.push(Line::from(""));
         for (key, desc) in [
-            ("Enter", "send prompt"),
+            (
+                "Enter",
+                "send prompt (or expand selected tool when prompt is empty)",
+            ),
             ("Alt+Enter / Shift+Enter / Ctrl+J", "insert newline"),
-            ("Esc", "cancel active run / close tool detail"),
-            ("Tab / Shift+Tab", "inspect tool calls and policy trace"),
+            ("Click", "expand/collapse a tool call or run summary"),
+            ("Esc", "cancel active run / clear tool selection"),
+            ("Tab / Shift+Tab", "select a tool call"),
             ("PgUp / PgDn / Home / End", "scroll transcript"),
             ("Up / Down", "prompt history"),
             ("Ctrl+U", "clear prompt"),
@@ -1280,7 +1316,7 @@ impl App {
             let elapsed = self.run_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
             if self.cancel_requested {
                 Line::from(Span::styled(
-                    format!(" stopping · waiting for the harness to finish · {elapsed}s"),
+                    format!(" stopping · waiting for harness · {elapsed}s"),
                     self.style(Color::Yellow, true),
                 ))
             } else {
@@ -1296,15 +1332,10 @@ impl App {
             if summary.status == "completed" {
                 Line::from(Span::styled(
                     format!(
-                        " completed · {} turns · {} tool calls ({} ok / {} denied / {} errors) · {} tok · ${:.4} · {} ms",
+                        " completed · {} turns · {} tok · {}",
                         summary.turns,
-                        summary.tool_calls,
-                        summary.allowed_calls,
-                        summary.denied_calls,
-                        summary.tool_errors,
                         summary.total_tokens,
-                        summary.allowance_usd,
-                        summary.duration_ms
+                        format_duration(summary.duration_ms)
                     ),
                     self.style(Color::Green, false),
                 ))
@@ -1323,7 +1354,7 @@ impl App {
             }
         } else {
             Line::from(Span::styled(
-                " ready · enter a prompt or /help for commands",
+                " ready · /help for commands",
                 self.dim_style(),
             ))
         };
@@ -1348,9 +1379,9 @@ impl App {
         };
         let lines: Vec<Line<'static>> = if self.input.is_empty() {
             let placeholder = if self.running {
-                "Draft next prompt... (run active; Esc cancels)"
+                "Draft next prompt... (Esc cancels)"
             } else {
-                "Type a prompt... (Enter sends, Alt+Enter newline, Tab inspects tools)"
+                "Type a prompt... (Enter sends, Alt+Enter newline)"
             };
             vec![Line::from(Span::styled(placeholder, self.dim_style()))]
         } else {
@@ -1377,20 +1408,15 @@ impl App {
     }
 
     fn draw_hints(&self, frame: &mut Frame, area: Rect) {
-        let hints = " Enter send · Alt+Enter newline · Tab inspect tool · PgUp/PgDn scroll · Esc cancel · /help";
+        let hints = " Enter send · Alt+Enter newline · click expand · PgUp/PgDn scroll · Esc cancel · /help";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(hints, self.dim_style()))),
             area,
         );
     }
 
-    fn draw_detail(&self, frame: &mut Frame, area: Rect) {
-        let Some(idx) = self.focus_tool else {
-            return;
-        };
+    fn push_tool_detail_lines(&self, idx: usize, width: usize, lines: &mut Vec<Line<'static>>) {
         let Some(DisplayItem::ToolCall {
-            tool,
-            service,
             args,
             decision,
             complete,
@@ -1401,140 +1427,198 @@ impl App {
         else {
             return;
         };
-        let width = area.width.saturating_sub(4).max(1) as usize;
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let svc = if service.is_empty() {
-            "(service pending)"
-        } else {
-            service.as_str()
-        };
-        lines.push(Line::from(Span::styled(
-            format!("{tool} -> {svc}"),
-            self.style(Color::Cyan, true),
-        )));
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("Arguments", self.dim_style())));
-        let pretty_args = serde_json::from_str::<serde_json::Value>(args)
-            .ok()
-            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            .unwrap_or_else(|| args.clone());
-        let clipped_args = clip_text(&sanitize_text(&pretty_args), 4096);
-        lines.extend(wrap_styled(&clipped_args, width, Style::default()));
-        lines.push(Line::from(""));
-
+        let dim = self.dim_style();
+        if !args.trim().is_empty() {
+            let pretty = serde_json::from_str::<serde_json::Value>(args)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or_else(|| args.clone());
+            lines.push(Line::from(Span::styled("    args", dim)));
+            let clipped = clip_text(&sanitize_text(&pretty), 4096);
+            lines.extend(prefix_wrap(
+                "      ",
+                &clipped,
+                width,
+                Style::default(),
+                Style::default(),
+            ));
+        }
         if let Some(err) = input_error {
-            lines.push(Line::from(Span::styled(
-                format!("INPUT REJECTED · {} · no network request", err.error),
+            lines.extend(prefix_wrap(
+                "    ",
+                &format!("input rejected · {} · no network request", err.error),
+                width,
+                Style::default(),
                 self.style(Color::Red, true),
-            )));
-            lines.extend(wrap_styled(
+            ));
+            lines.extend(prefix_wrap(
+                "      ",
                 &clip_text(&sanitize_text(&err.message), 2048),
                 width,
+                Style::default(),
                 self.style(Color::Red, false),
             ));
-        } else if let Some(d) = decision {
+            return;
+        }
+        if let Some(d) = decision {
             let (label, color) = if d.allowed {
                 ("ALLOW", Color::Green)
             } else {
                 ("DENY", Color::Red)
             };
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "{label} · {} · {} · flow {} · {} ms",
-                    d.verdict, d.code, d.flow_id, d.latency_ms
-                ),
-                self.style(color, true),
-            )));
-            self.push_trace_details(&mut lines, d.trace.as_ref(), width);
-            if let Some(c) = complete {
-                let text = if c.ok {
-                    format!(
-                        "complete ok · {} · {} · {} ms",
-                        c.verdict, c.code, c.latency_ms
-                    )
-                } else {
-                    format!(
-                        "complete failed · {}",
-                        c.error.as_deref().unwrap_or("unknown error")
-                    )
-                };
-                lines.push(Line::from(Span::styled(
-                    truncate_display(&sanitize_text(&text), width),
-                    self.style(if c.ok { Color::Green } else { Color::Red }, false),
-                )));
+            let mut meta = format!("policy {label} · {} · {}", d.verdict, d.code);
+            let rules = trace_rule_strings(d.trace.as_ref());
+            if !rules.is_empty() {
+                meta.push_str(&format!(" · rule {}", rules.join(" / ")));
             }
-        } else {
-            lines.push(Line::from(Span::styled(
-                "waiting for policy decision...",
-                self.dim_style(),
-            )));
-        }
-        if let Some(r) = result {
-            lines.push(Line::from(""));
-            let (label, color) = if !r.allowed {
-                (
-                    "BLOCKED BEFORE ADAPTER · not executed".to_string(),
-                    Color::Red,
-                )
-            } else if r.tool_ok == Some(false) {
-                (
-                    format!(
-                        "ADAPTER ERROR · {}",
-                        truncate_display(&sanitize_text(&r.error), width.saturating_sub(16))
-                    ),
-                    Color::Yellow,
-                )
-            } else {
-                (
-                    format!(
-                        "EXECUTED ok · {} B · {} ms",
-                        r.output_bytes,
-                        r.exec_ms.unwrap_or(0)
-                    ),
-                    Color::Green,
-                )
-            };
-            lines.push(Line::from(Span::styled(label, self.style(color, true))));
-            if let Some(ce) = &r.completion_error {
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "completion error: {}",
-                        truncate_display(&sanitize_text(ce), width.saturating_sub(18))
-                    ),
-                    self.style(Color::Red, false),
-                )));
-            }
-            if !r.summary.is_empty() {
-                lines.extend(wrap_styled(
-                    &format!("summary: {}", sanitize_text(&r.summary)),
+            meta.push_str(&format!(" · flow {} · {} ms", d.flow_id, d.latency_ms));
+            lines.extend(prefix_wrap(
+                "    ",
+                &meta,
+                width,
+                Style::default(),
+                self.style(color, false),
+            ));
+            if let Some(trace_line) = trace_layers_line(d.trace.as_ref(), width.saturating_sub(14))
+            {
+                lines.extend(prefix_wrap(
+                    "      ",
+                    &format!("trace {trace_line}"),
                     width,
-                    self.dim_style(),
+                    Style::default(),
+                    dim,
                 ));
             }
-            if !r.output.is_empty() {
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled("Output", self.dim_style())));
+            if !d.allowed {
+                lines.extend(prefix_wrap(
+                    "      ",
+                    "blocked before adapter · not executed",
+                    width,
+                    Style::default(),
+                    self.style(Color::Red, false),
+                ));
+            }
+            self.push_trace_details(lines, d.trace.as_ref(), width);
+            if let Some(c) = complete {
+                let (text, ccolor) = if c.ok {
+                    (
+                        format!(
+                            "complete ok · {} · {} · {} ms",
+                            c.verdict, c.code, c.latency_ms
+                        ),
+                        Color::Green,
+                    )
+                } else {
+                    (
+                        format!(
+                            "complete failed · {}",
+                            c.error.as_deref().unwrap_or("unknown error")
+                        ),
+                        Color::Red,
+                    )
+                };
+                lines.extend(prefix_wrap(
+                    "      ",
+                    &sanitize_text(&text),
+                    width,
+                    Style::default(),
+                    self.style(ccolor, false),
+                ));
+            }
+        } else {
+            lines.extend(prefix_wrap(
+                "    ",
+                "waiting for policy decision...",
+                width,
+                Style::default(),
+                dim,
+            ));
+        }
+        if let Some(r) = result {
+            if !r.allowed {
+                let out = clip_text(&sanitize_text(&r.output), 2048);
+                if !out.is_empty() {
+                    lines.extend(prefix_wrap(
+                        "      ",
+                        &format!("model received {out}"),
+                        width,
+                        Style::default(),
+                        dim,
+                    ));
+                }
+            } else if r.tool_ok == Some(false) {
+                lines.extend(prefix_wrap(
+                    "    ",
+                    &format!("adapter error · {}", sanitize_text(&r.error)),
+                    width,
+                    Style::default(),
+                    self.style(Color::Red, false),
+                ));
+                let out = clip_text(&sanitize_text(&r.output), 4096);
+                if !out.is_empty() {
+                    lines.extend(prefix_wrap(
+                        "      ",
+                        &out,
+                        width,
+                        Style::default(),
+                        Style::default(),
+                    ));
+                }
+            } else {
+                let mut meta = format!(
+                    "executed ok · {} B · {} ms",
+                    r.output_bytes,
+                    r.exec_ms.unwrap_or(0)
+                );
+                if let Some(ce) = &r.completion_error {
+                    meta.push_str(&format!(" · completion error: {}", sanitize_text(ce)));
+                }
+                lines.extend(prefix_wrap(
+                    "    ",
+                    &meta,
+                    width,
+                    Style::default(),
+                    self.style(Color::Green, false),
+                ));
+                if !r.summary.is_empty() {
+                    lines.extend(prefix_wrap(
+                        "      ",
+                        &format!("summary: {}", sanitize_text(&r.summary)),
+                        width,
+                        Style::default(),
+                        dim,
+                    ));
+                }
                 let clipped = clip_text(&sanitize_text(&r.output), 8192);
-                lines.extend(wrap_styled(&clipped, width, self.style(Color::Gray, false)));
-                if r.output.len() > clipped.len() {
-                    lines.push(Line::from(Span::styled(
-                        format!("... truncated for display ({} bytes total)", r.output_bytes),
-                        self.dim_style(),
-                    )));
+                if !clipped.is_empty() {
+                    lines.push(Line::from(Span::styled("      output", dim)));
+                    lines.extend(prefix_wrap(
+                        "        ",
+                        &clipped,
+                        width,
+                        Style::default(),
+                        Style::default(),
+                    ));
+                    if r.output.chars().count() > 8192 {
+                        lines.extend(prefix_wrap(
+                            "        ",
+                            "... truncated for display",
+                            width,
+                            Style::default(),
+                            dim,
+                        ));
+                    }
                 }
             }
         } else if decision.as_ref().is_some_and(|d| d.allowed) {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
+            lines.extend(prefix_wrap(
+                "    ",
                 "adapter running...",
+                width,
+                Style::default(),
                 self.style(Color::Yellow, false),
-            )));
+            ));
         }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(self.dim_style())
-            .title(format!(" Tool detail · {tool} "));
-        frame.render_widget(Paragraph::new(lines).block(block), area);
     }
 
     fn push_trace_details(
@@ -1549,113 +1633,132 @@ impl App {
         if trace.is_null() {
             return;
         }
+        let dim = self.dim_style();
         let rules = trace_rule_strings(Some(trace));
         if !rules.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!("matched rules: {}", rules.join(" · ")),
+            lines.extend(prefix_wrap(
+                "      ",
+                &format!("matched rules: {}", rules.join(" · ")),
+                width,
+                Style::default(),
                 self.style(Color::Green, false),
-            )));
+            ));
         }
         let summary = trace.get("summary").and_then(|v| v.as_str()).unwrap_or("");
         if !summary.is_empty() {
-            lines.extend(wrap_styled(
-                &format!("trace summary: {}", sanitize_text(summary)),
+            lines.extend(prefix_wrap(
+                "      ",
+                &format!("summary: {}", sanitize_text(summary)),
                 width,
-                self.dim_style(),
+                Style::default(),
+                dim,
             ));
         }
-        if let Some(steps) = trace.get("steps").and_then(|v| v.as_array()) {
-            lines.push(Line::from(Span::styled(
-                format!("trace steps · {}", steps.len()),
-                self.dim_style(),
-            )));
-            for step in steps.iter().take(40) {
-                let layer = step.get("layer").and_then(|v| v.as_str()).unwrap_or("?");
-                let status = step.get("status").and_then(|v| v.as_str()).unwrap_or("?");
-                let title = step.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                let color = match status {
-                    "ok" => Color::Green,
-                    "deny" => Color::Red,
-                    _ => Color::Cyan,
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("  {layer} {status} "), self.style(color, true)),
-                    Span::raw(truncate_display(
-                        &sanitize_text(title),
-                        width.saturating_sub(14),
-                    )),
-                ]));
-                if let Some(detail) = step.get("detail").and_then(|v| v.as_str())
-                    && !detail.is_empty()
-                {
-                    lines.extend(wrap_styled(
-                        &format!("    {}", sanitize_text(detail)),
+        let Some(steps) = trace.get("steps").and_then(|v| v.as_array()) else {
+            return;
+        };
+        if steps.is_empty() {
+            return;
+        }
+        lines.extend(prefix_wrap(
+            "      ",
+            &format!("steps · {}", steps.len()),
+            width,
+            Style::default(),
+            dim,
+        ));
+        for step in steps.iter().take(40) {
+            let layer = step.get("layer").and_then(|v| v.as_str()).unwrap_or("?");
+            let status = step.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+            let title = step.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let color = match status {
+                "ok" => Color::Green,
+                "deny" => Color::Red,
+                _ => Color::Cyan,
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("        {layer} {status} "),
+                    self.style(color, true),
+                ),
+                Span::raw(truncate_display(
+                    &sanitize_text(title),
+                    width.saturating_sub(18).max(8),
+                )),
+            ]));
+            if let Some(detail) = step.get("detail").and_then(|v| v.as_str())
+                && !detail.is_empty()
+            {
+                lines.extend(prefix_wrap(
+                    "          ",
+                    &sanitize_text(detail),
+                    width,
+                    Style::default(),
+                    dim,
+                ));
+            }
+            if let Some(evals) = step.get("eval").and_then(|v| v.as_array()) {
+                for e in evals {
+                    let rid = e.get("rule_id").and_then(|v| v.as_str()).unwrap_or("?");
+                    let action = e.get("action").and_then(|v| v.as_str()).unwrap_or("?");
+                    let result = e.get("result").and_then(|v| v.as_str()).unwrap_or("");
+                    let reason = e.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                    let text = if reason.is_empty() {
+                        format!("eval {rid} {action} -> {result}")
+                    } else {
+                        format!("eval {rid} {action} -> {result}: {reason}")
+                    };
+                    lines.extend(prefix_wrap(
+                        "          ",
+                        &sanitize_text(&text),
                         width,
-                        self.dim_style(),
+                        Style::default(),
+                        dim,
                     ));
                 }
-                if let Some(evals) = step.get("eval").and_then(|v| v.as_array()) {
-                    for e in evals {
-                        let rid = e.get("rule_id").and_then(|v| v.as_str()).unwrap_or("?");
-                        let action = e.get("action").and_then(|v| v.as_str()).unwrap_or("?");
-                        let result = e.get("result").and_then(|v| v.as_str()).unwrap_or("");
-                        let reason = e.get("reason").and_then(|v| v.as_str()).unwrap_or("");
-                        let text = if reason.is_empty() {
-                            format!("    eval {rid} {action} -> {result}")
-                        } else {
-                            format!("    eval {rid} {action} -> {result}: {reason}")
-                        };
-                        lines.extend(wrap_styled(&sanitize_text(&text), width, self.dim_style()));
-                    }
-                }
             }
-            if steps.len() > 40 {
-                lines.push(Line::from(Span::styled(
-                    format!("  ... {} more steps", steps.len() - 40),
-                    self.dim_style(),
-                )));
-            }
+        }
+        if steps.len() > 40 {
+            lines.extend(prefix_wrap(
+                "      ",
+                &format!("... {} more steps", steps.len() - 40),
+                width,
+                Style::default(),
+                dim,
+            ));
         }
     }
 
-    fn build_transcript_lines(&self, width: usize) -> Vec<Line<'static>> {
+    fn build_transcript_lines(&self, width: usize) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
         let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut owners: Vec<Option<usize>> = Vec::new();
         if self.items.is_empty() {
             lines.push(Line::from(Span::styled(
                 "rodent-agent",
                 self.style(Color::Cyan, true),
             )));
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "Live agent session · {} · {} @ {}",
-                    self.agent_name, self.model_name, self.base_url
-                ),
-                self.dim_style(),
-            )));
             if !self.workspace_display.is_empty() {
                 lines.push(Line::from(Span::styled(
                     format!(
-                        "Session {} · workspace {}",
-                        self.session_id, self.workspace_display
+                        "session {} · workspace {}",
+                        short_session_id(&self.session_id),
+                        self.workspace_display
                     ),
                     self.dim_style(),
                 )));
             }
             lines.push(Line::from(""));
-            lines.extend(wrap_styled(
-                "Type a prompt below. Every model tool call is authorized by rodentd before an adapter can run; denied calls are never executed.",
-                width,
-                Style::default(),
-            ));
             lines.push(Line::from(Span::styled(
-                "Press /help for keys and commands.",
+                "Type a prompt below. /help for keys and commands.",
                 self.dim_style(),
             )));
-            return lines;
+            return (lines, owners);
         }
         for (idx, item) in self.items.iter().enumerate() {
+            let start = lines.len();
             match item {
                 DisplayItem::User { text } => {
+                    ensure_blank(&mut lines);
                     lines.extend(prefix_wrap(
                         "› ",
                         &sanitize_text(text),
@@ -1666,206 +1769,182 @@ impl App {
                     lines.push(Line::from(""));
                 }
                 DisplayItem::Assistant {
-                    turn,
-                    text,
-                    model,
-                    streaming,
-                    latency_ms,
-                    usage,
-                    ..
+                    text, streaming, ..
                 } => {
-                    let mut header = format!(" assistant · turn {turn} · {model}");
-                    if *streaming {
-                        header.push_str(" · streaming");
-                    } else {
-                        if let Some(ms) = latency_ms {
-                            header.push_str(&format!(" · {ms} ms"));
-                        }
-                        if let Some(u) = usage {
-                            header.push_str(&format!(" · {} tok", u.total_tokens));
-                            if u.has_allowance {
-                                header.push_str(&format!(" · ${:.4}", u.allowance));
-                            }
-                        }
-                    }
-                    lines.push(Line::from(Span::styled(
-                        truncate_display(&header, width),
-                        self.style(Color::Cyan, false),
-                    )));
                     if !text.is_empty() {
-                        lines.extend(prefix_wrap(
-                            "  ",
-                            &sanitize_text(text),
-                            width,
-                            Style::default(),
-                            Style::default(),
-                        ));
+                        ensure_blank(&mut lines);
+                        lines.extend(wrap_styled(&sanitize_text(text), width, Style::default()));
+                        lines.push(Line::from(""));
                     } else if *streaming {
-                        lines.push(Line::from(Span::styled("  …", self.dim_style())));
+                        ensure_blank(&mut lines);
+                        lines.push(Line::from(Span::styled("…", self.dim_style())));
                     }
-                    lines.push(Line::from(""));
                 }
                 DisplayItem::ToolCall {
                     tool,
-                    service,
                     args,
                     decision,
                     result,
                     input_error,
                     ..
                 } => {
-                    let selected = self.focus_tool == Some(idx);
-                    let marker = if selected { "› " } else { "  " };
-                    let (label, color) = if let Some(err) = input_error {
-                        (format!("INPUT REJECTED [{}]", err.error), Color::Red)
-                    } else if let Some(d) = decision {
-                        if d.allowed {
-                            ("ALLOW".to_string(), Color::Green)
-                        } else {
-                            (format!("DENY [{}]", d.code), Color::Red)
-                        }
+                    let focused = self.focus_tool == Some(idx);
+                    let expanded = self.expanded_items.contains(&idx);
+                    let arrow = if expanded {
+                        "▾ "
+                    } else if focused {
+                        "› "
                     } else {
-                        ("PENDING".to_string(), Color::Yellow)
+                        "▸ "
                     };
-                    let svc = if service.is_empty() {
-                        "(service pending)"
+                    let arrow_style = if focused {
+                        self.style(Color::Cyan, true)
                     } else {
-                        service.as_str()
+                        self.dim_style()
                     };
-                    lines.push(Line::from(vec![
-                        Span::styled(format!("{marker}[{label}] "), self.style(color, true)),
+                    let (icon, icon_color, suffix) =
+                        tool_call_status(input_error.as_ref(), decision.as_ref(), result.as_ref());
+                    let summary = summarize_tool_call(args);
+                    let suffix = if suffix.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {suffix}")
+                    };
+                    let fixed = 4usize + display_width(tool) + display_width(&suffix);
+                    let summary_budget = width
+                        .saturating_sub(fixed + usize::from(!summary.is_empty()))
+                        .max(4);
+                    let summary = if summary.is_empty() {
+                        String::new()
+                    } else {
+                        truncate_display(&summary, summary_budget)
+                    };
+                    let mut spans = vec![
+                        Span::styled(arrow, arrow_style),
+                        Span::styled(format!("{icon} "), self.style(icon_color, true)),
                         Span::styled(tool.clone(), self.style(Color::White, true)),
-                        Span::raw(format!(" -> {svc}")),
-                    ]));
-                    if let Some(err) = input_error {
-                        lines.extend(wrap_styled(
-                            &format!("    {} · no network request", sanitize_text(&err.message)),
-                            width,
-                            self.style(Color::Red, false),
-                        ));
-                    } else if let Some(d) = decision {
-                        let mut meta = format!("    {} · {}", d.verdict, d.code);
-                        let rules = trace_rule_strings(d.trace.as_ref());
-                        if !rules.is_empty() {
-                            meta.push_str(&format!(" · rule {}", rules.join(" / ")));
-                        }
-                        meta.push_str(&format!(" · flow {} · {} ms", d.flow_id, d.latency_ms));
-                        lines.extend(wrap_styled(
-                            &meta,
-                            width,
-                            if d.allowed {
-                                self.dim_style()
-                            } else {
-                                self.style(Color::Red, false)
-                            },
-                        ));
-                        if let Some(trace_line) =
-                            trace_layers_line(d.trace.as_ref(), width.saturating_sub(10))
-                        {
-                            lines.push(Line::from(Span::styled(
-                                format!("    trace {trace_line}"),
-                                self.dim_style(),
-                            )));
-                        }
-                        if !d.allowed {
-                            lines.push(Line::from(Span::styled(
-                                "    blocked before adapter · not executed",
-                                self.style(Color::Red, false),
-                            )));
-                        }
+                    ];
+                    if !summary.is_empty() {
+                        spans.push(Span::raw(format!(" {summary}")));
                     }
-                    if let Some(r) = result {
-                        if r.allowed {
-                            if r.tool_ok == Some(false) {
-                                lines.extend(wrap_styled(
-                                    &format!("    adapter error · {}", sanitize_text(&r.error)),
-                                    width,
-                                    self.style(Color::Yellow, false),
-                                ));
-                            } else {
-                                let mut line = format!(
-                                    "    executed ok · {} B · {} ms",
-                                    r.output_bytes,
-                                    r.exec_ms.unwrap_or(0)
-                                );
-                                if let Some(ce) = &r.completion_error {
-                                    line.push_str(&format!(
-                                        " · completion error: {}",
-                                        sanitize_text(ce)
-                                    ));
-                                }
-                                lines.extend(wrap_styled(
-                                    &line,
-                                    width,
-                                    self.style(Color::Green, false),
-                                ));
-                                let preview = first_nonempty_line(&sanitize_text(&r.output));
-                                if !preview.is_empty() {
-                                    lines.push(Line::from(Span::styled(
-                                        format!(
-                                            "    output: {}",
-                                            truncate_display(
-                                                &preview,
-                                                width.saturating_sub(12).max(8)
-                                            )
-                                        ),
-                                        Style::default(),
-                                    )));
-                                }
-                            }
-                        }
-                    } else if decision.as_ref().is_some_and(|d| d.allowed) {
-                        lines.push(Line::from(Span::styled(
-                            "    adapter running...",
-                            self.style(Color::Yellow, false),
-                        )));
+                    if !suffix.is_empty() {
+                        spans.push(Span::styled(suffix, self.style(icon_color, false)));
                     }
-                    if !args.is_empty() {
-                        let args_clean = sanitize_text(args).replace('\n', " ");
-                        lines.push(Line::from(Span::styled(
-                            format!(
-                                "    args {}",
-                                truncate_display(&args_clean, width.saturating_sub(9).max(8))
-                            ),
-                            self.dim_style(),
-                        )));
+                    lines.push(Line::from(spans));
+                    if expanded {
+                        self.push_tool_detail_lines(idx, width, &mut lines);
+                        lines.push(Line::from(""));
                     }
-                    if selected {
-                        lines.push(Line::from(Span::styled(
-                            "    (shown in tool detail · Tab cycles · Esc closes)",
-                            self.dim_style(),
-                        )));
-                    }
-                    lines.push(Line::from(""));
                 }
                 DisplayItem::RunEnd { summary, error } => {
-                    if summary.status == "completed" {
-                        let line = format!(
-                            "  ── run completed · {} turns · {} tool calls · {} ok / {} denied · {} errors · {} tok · ${:.4} · {} ms ──",
-                            summary.turns,
+                    ensure_blank(&mut lines);
+                    let expanded = self.expanded_items.contains(&idx);
+                    let marker = if expanded { "▾ " } else { "▸ " };
+                    let ok = summary.status == "completed";
+                    let (icon, color) = if ok {
+                        ("✓", Color::Green)
+                    } else {
+                        ("✗", Color::Red)
+                    };
+                    let label_line = if ok {
+                        let mut parts = vec![
+                            format!(
+                                "{} turn{}",
+                                summary.turns,
+                                if summary.turns == 1 { "" } else { "s" }
+                            ),
+                            format!(
+                                "{} tool{}",
+                                summary.tool_calls,
+                                if summary.tool_calls == 1 { "" } else { "s" }
+                            ),
+                            format!("{} tok", summary.total_tokens),
+                            format_duration(summary.duration_ms),
+                        ];
+                        if summary.denied_calls > 0 {
+                            parts.push(format!("{} denied", summary.denied_calls));
+                        }
+                        if summary.tool_errors > 0 {
+                            parts.push(format!(
+                                "{} error{}",
+                                summary.tool_errors,
+                                if summary.tool_errors == 1 { "" } else { "s" }
+                            ));
+                        }
+                        format!("run completed · {}", parts.join(" · "))
+                    } else {
+                        let label = if error.as_deref().is_some_and(|e| e.contains("canceled")) {
+                            "run stopped"
+                        } else if summary.status == "limit_exceeded" {
+                            "run limit exceeded"
+                        } else {
+                            "run error"
+                        };
+                        let err_text = if summary.error.is_empty() {
+                            error.as_deref().unwrap_or("")
+                        } else {
+                            summary.error.as_str()
+                        };
+                        format!("{label} · {}", sanitize_text(err_text))
+                    };
+                    let budget = width.saturating_sub(4).max(8);
+                    lines.push(Line::from(vec![
+                        Span::styled(marker, self.dim_style()),
+                        Span::styled(format!("{icon} "), self.style(color, true)),
+                        Span::styled(
+                            truncate_display(&label_line, budget),
+                            if ok {
+                                self.style(Color::Green, false)
+                            } else {
+                                self.style(Color::Red, true)
+                            },
+                        ),
+                    ]));
+                    if expanded {
+                        if !summary.error.is_empty() {
+                            lines.extend(prefix_wrap(
+                                "    ",
+                                &format!("error: {}", sanitize_text(&summary.error)),
+                                width,
+                                Style::default(),
+                                self.style(Color::Red, false),
+                            ));
+                        }
+                        let dim = self.dim_style();
+                        let details = format!(
+                            "tokens: prompt {} + completion {} = {} · allowance ${:.4}",
+                            summary.prompt_tokens,
+                            summary.completion_tokens,
+                            summary.total_tokens,
+                            summary.allowance_usd
+                        );
+                        lines.extend(prefix_wrap("    ", &details, width, Style::default(), dim));
+                        let calls = format!(
+                            "calls: {} total · {} allowed · {} denied · {} tool errors",
                             summary.tool_calls,
                             summary.allowed_calls,
                             summary.denied_calls,
-                            summary.tool_errors,
-                            summary.total_tokens,
-                            summary.allowance_usd,
-                            summary.duration_ms
+                            summary.tool_errors
                         );
-                        lines.extend(wrap_styled(&line, width, self.style(Color::Green, false)));
-                    } else {
-                        let label = if error.as_deref().is_some_and(|e| e.contains("canceled")) {
-                            "run stopped".to_string()
-                        } else if summary.status == "limit_exceeded" {
-                            "run limit exceeded".to_string()
-                        } else {
-                            format!("run {}", summary.status)
-                        };
-                        let line = format!(
-                            "  ── {label} · {} · {} ms ──",
-                            sanitize_text(&summary.error),
-                            summary.duration_ms
+                        lines.extend(prefix_wrap("    ", &calls, width, Style::default(), dim));
+                        let meta = format!(
+                            "run {} · {} · workspace {}",
+                            summary.run_id,
+                            format_duration(summary.duration_ms),
+                            if summary.workspace.is_empty() {
+                                "(none)"
+                            } else {
+                                &summary.workspace
+                            }
                         );
-                        lines.extend(wrap_styled(&line, width, self.style(Color::Red, true)));
+                        lines.extend(prefix_wrap("    ", &meta, width, Style::default(), dim));
+                        lines.extend(prefix_wrap(
+                            "    ",
+                            &format!("transcript {}", summary.transcript_path),
+                            width,
+                            Style::default(),
+                            dim,
+                        ));
                     }
                     lines.push(Line::from(""));
                 }
@@ -1875,17 +1954,134 @@ impl App {
                     } else {
                         self.dim_style()
                     };
-                    lines.extend(wrap_styled(
-                        &format!("  · {}", sanitize_text(text)),
+                    lines.extend(prefix_wrap(
+                        "  · ",
+                        &sanitize_text(text),
                         width,
+                        Style::default(),
                         style,
                     ));
                     lines.push(Line::from(""));
                 }
             }
+            let owner = match item {
+                DisplayItem::ToolCall { .. } | DisplayItem::RunEnd { .. } => Some(idx),
+                _ => None,
+            };
+            owners.extend((0..lines.len().saturating_sub(start)).map(|_| owner));
         }
-        lines
+        (lines, owners)
     }
+}
+
+fn line_is_blank(line: &Line<'_>) -> bool {
+    line.spans.iter().all(|span| span.content.trim().is_empty())
+}
+
+fn ensure_blank(lines: &mut Vec<Line<'static>>) {
+    if !lines.is_empty() && !lines.last().is_some_and(line_is_blank) {
+        lines.push(Line::from(""));
+    }
+}
+
+fn format_duration(ms: i64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+fn short_session_id(id: &str) -> String {
+    if id.chars().count() > 16 {
+        format!("{}…", id.chars().take(16).collect::<String>())
+    } else {
+        id.to_string()
+    }
+}
+
+fn tool_call_status(
+    input_error: Option<&ToolErrorEvent>,
+    decision: Option<&PolicyDecisionEvent>,
+    result: Option<&ToolResultEvent>,
+) -> (char, Color, String) {
+    if let Some(err) = input_error {
+        return ('!', Color::Red, err.error.clone());
+    }
+    if let Some(d) = decision {
+        if !d.allowed {
+            return ('✗', Color::Red, d.code.clone());
+        }
+        return match result {
+            None => ('●', Color::Yellow, String::new()),
+            Some(r) if !r.allowed => ('✗', Color::Red, r.code.clone()),
+            Some(r) if r.tool_ok == Some(false) => {
+                let detail = if r.error.is_empty() {
+                    "error".to_string()
+                } else {
+                    truncate_display(&sanitize_text(&r.error).replace('\n', " "), 32)
+                };
+                ('✗', Color::Red, detail)
+            }
+            Some(r) if r.completion_error.is_some() => ('✗', Color::Red, "completion error".into()),
+            Some(_) => ('✓', Color::Green, String::new()),
+        };
+    }
+    if let Some(r) = result {
+        if !r.allowed {
+            return ('✗', Color::Red, r.code.clone());
+        }
+        return if r.tool_ok == Some(false) {
+            ('✗', Color::Red, "error".into())
+        } else {
+            ('✓', Color::Green, String::new())
+        };
+    }
+    ('●', Color::Yellow, String::new())
+}
+
+fn summarize_tool_call(args: &str) -> String {
+    if args.trim().is_empty() {
+        return String::new();
+    }
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(args) else {
+        let raw = sanitize_text(args).replace('\n', " ");
+        return truncate_display(raw.trim(), 80);
+    };
+    if obj.is_empty() {
+        return String::new();
+    }
+    let pick = |key: &str| {
+        obj.get(key)
+            .and_then(|value| value.as_str())
+            .map(|value| sanitize_text(value).replace('\n', " ").trim().to_string())
+    };
+    if let Some(program) = pick("program") {
+        let mut parts = vec![program];
+        if let Some(serde_json::Value::Array(items)) = obj.get("args") {
+            for item in items {
+                if let Some(arg) = item.as_str() {
+                    parts.push(sanitize_text(arg).replace('\n', " "));
+                }
+            }
+        }
+        return truncate_display(&parts.join(" "), 80);
+    }
+    if let Some(path) = pick("path") {
+        if let Some(content) = obj.get("content").and_then(|value| value.as_str()) {
+            return format!("{} ({} B)", truncate_display(&path, 60), content.len());
+        }
+        return truncate_display(&path, 80);
+    }
+    if let Some(url) = pick("url") {
+        let method = pick("method").unwrap_or_else(|| "GET".to_string());
+        return truncate_display(&format!("{method} {url}"), 80);
+    }
+    if let Some(input) = pick("input") {
+        return truncate_display(&input, 80);
+    }
+    let compact = serde_json::to_string(&obj).unwrap_or_else(|_| args.to_string());
+    truncate_display(&sanitize_text(&compact).replace('\n', " "), 80)
 }
 
 struct InputLayout {
@@ -2064,14 +2260,6 @@ fn clip_text(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn first_nonempty_line(s: &str) -> String {
-    s.lines()
-        .map(|l| l.trim())
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
 fn trace_rule_strings(trace: Option<&serde_json::Value>) -> Vec<String> {
     let Some(trace) = trace else {
         return Vec::new();
@@ -2134,6 +2322,7 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) {
     let _ = execute!(
         terminal.backend_mut(),
         DisableBracketedPaste,
+        DisableMouseCapture,
         LeaveAlternateScreen,
         cursor::Show
     );
@@ -2148,6 +2337,7 @@ impl Drop for RawGuard {
         let _ = execute!(
             out,
             DisableBracketedPaste,
+            DisableMouseCapture,
             LeaveAlternateScreen,
             cursor::Show
         );
@@ -2163,8 +2353,13 @@ pub async fn run_tui(mut app: App) -> Result<(), AgentError> {
     enable_raw_mode().map_err(|e| AgentError::Internal(format!("enable raw mode: {e}")))?;
     let _guard = RawGuard;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)
-        .map_err(|e| AgentError::Internal(format!("enter alternate screen: {e}")))?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )
+    .map_err(|e| AgentError::Internal(format!("enter alternate screen: {e}")))?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)
         .map_err(|e| AgentError::Internal(format!("create terminal: {e}")))?;
@@ -2195,6 +2390,7 @@ pub async fn run_tui(mut app: App) -> Result<(), AgentError> {
                     match maybe_event {
                         Some(Ok(Event::Key(key))) => app.handle_key(key).await,
                         Some(Ok(Event::Paste(text))) => app.handle_paste(&text).await,
+                        Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
                         Some(Ok(Event::Resize(_, _))) => {}
                         Some(Ok(_)) => {}
                         Some(Err(_)) | None => {
@@ -2331,6 +2527,26 @@ mod tests {
         out
     }
 
+    fn click_owner(app: &mut App, owner: usize) {
+        let area = app.transcript_area;
+        let scroll = app.scroll;
+        let mut target = None;
+        for row in 0..area.height {
+            let line_idx = scroll + row as usize;
+            if app.line_owners.get(line_idx).copied().flatten() == Some(owner) {
+                target = Some((area.x + 1, area.y + row));
+                break;
+            }
+        }
+        let (column, row) = target.expect("clickable owner is not visible");
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
     fn synthetic_tool() -> serde_json::Value {
         serde_json::json!({
             "name": "web_search",
@@ -2374,15 +2590,13 @@ mod tests {
             Arc::new(DummyProvider),
             vec![synthetic_tool()],
         );
-        let text = render(&mut app, 140, 30);
-        assert!(text.contains("rodent-agent"), "{text}");
-        assert!(text.contains("agent scout"), "{text}");
-        assert!(text.contains("model test-model @ 127.0.0.1:1"), "{text}");
+        let text = render(&mut app, 100, 30);
+        assert!(text.contains("rodent-agent · scout · test-model"), "{text}");
         assert!(text.contains("rodentd ok test-version"), "{text}");
-        assert!(text.contains("key env TEST_KEY"), "{text}");
-        assert!(text.contains("Live agent session"), "{text}");
+        assert!(text.contains("Type a prompt below"), "{text}");
         assert!(text.contains("Type a prompt..."), "{text}");
         assert!(text.contains("Enter send"), "{text}");
+        assert!(!text.contains("agent scout · model"), "{text}");
 
         let narrow = render(&mut app, 40, 12);
         assert!(narrow.contains("rodent-agent"), "{narrow}");
@@ -2439,7 +2653,7 @@ mod tests {
             .await;
         assert_eq!(app.model_name, "next-model");
         let text = render(&mut app, 100, 30);
-        assert!(text.contains("model next-model"), "{text}");
+        assert!(text.contains("rodent-agent · scout · next-model"), "{text}");
         assert!(text.contains("model set to next-model"), "{text}");
 
         app.handle_paste("/tools").await;
@@ -2592,40 +2806,44 @@ mod tests {
         }
         assert!(!app.is_running());
         let text = render(&mut app, 120, 40);
-        assert!(
-            text.contains("assistant · turn 1 · test-model · 120 ms · 10 tok"),
-            "{text}"
-        );
-        assert!(text.contains("ALLOW"), "{text}");
-        assert!(
-            text.contains("web_search -> web.search.atlas.rodent"),
-            "{text}"
-        );
-        assert!(text.contains("research-eg-01"), "{text}");
-        assert!(text.contains("executed ok · 27 B · 7 ms"), "{text}");
-        assert!(text.contains("output: results line1"), "{text}");
-        assert!(text.contains("assistant · turn 2"), "{text}");
+        assert!(text.contains("Looking it up"), "{text}");
+        assert!(text.contains("▸ ✓ web_search rust"), "{text}");
         assert!(text.contains("Final answer"), "{text}");
-        assert!(text.contains("run completed"), "{text}");
-        assert!(text.contains("completed · 2 turns"), "{text}");
+        assert!(
+            text.contains("▸ ✓ run completed · 2 turns · 1 tool · 15 tok · 1.2s"),
+            "{text}"
+        );
+        assert!(!text.contains("authorized · AUTHORIZED"), "{text}");
+        assert!(!text.contains("executed ok"), "{text}");
+        assert!(!text.contains("results line1"), "{text}");
+        assert!(!text.contains("assistant · turn"), "{text}");
+        let tool_idx = app
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::ToolCall { .. }))
+            .unwrap();
+        let run_idx = app
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::RunEnd { .. }))
+            .unwrap();
 
-        // Tab opens the detail panel; Esc closes it again.
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
-            .await;
-        assert!(app.focus_tool.is_some());
+        // Clicking the compact tool row expands policy/trace/output details.
+        click_owner(&mut app, tool_idx);
+        assert!(app.expanded_items.contains(&tool_idx));
         let detail = render(&mut app, 120, 40);
-        assert!(detail.contains("Tool detail · web_search"), "{detail}");
-        assert!(detail.contains("Arguments"), "{detail}");
+        assert!(detail.contains("▾ ✓ web_search rust"), "{detail}");
+        assert!(detail.contains("args"), "{detail}");
         assert!(detail.contains("\"input\": \"rust\""), "{detail}");
         assert!(
-            detail.contains("ALLOW · authorized · AUTHORIZED"),
+            detail.contains("policy ALLOW · authorized · AUTHORIZED"),
             "{detail}"
         );
         assert!(
             detail.contains("matched rules: egress research-eg-01"),
             "{detail}"
         );
-        assert!(detail.contains("trace steps · 3"), "{detail}");
+        assert!(detail.contains("steps · 3"), "{detail}");
         assert!(
             detail.contains("eval research-eg-01 allow -> match"),
             "{detail}"
@@ -2634,13 +2852,48 @@ mod tests {
             detail.contains("complete ok · delivered · DELIVERED"),
             "{detail}"
         );
-        assert!(detail.contains("EXECUTED ok · 27 B · 7 ms"), "{detail}");
+        assert!(detail.contains("executed ok · 27 B · 7 ms"), "{detail}");
+        assert!(detail.contains("results line1"), "{detail}");
         assert!(detail.contains("results line2"), "{detail}");
+
+        // Clicking again collapses it.
+        click_owner(&mut app, tool_idx);
+        assert!(!app.expanded_items.contains(&tool_idx));
+        let collapsed = render(&mut app, 120, 40);
+        assert!(collapsed.contains("▸ ✓ web_search rust"), "{collapsed}");
+        assert!(!collapsed.contains("policy ALLOW"), "{collapsed}");
+        assert!(!collapsed.contains("results line1"), "{collapsed}");
+
+        // Clicking the run summary expands its stats and transcript path.
+        click_owner(&mut app, run_idx);
+        let run_detail = render(&mut app, 120, 40);
+        assert!(run_detail.contains("▾ ✓ run completed"), "{run_detail}");
+        assert!(
+            run_detail.contains("tokens: prompt 10 + completion 5 = 15"),
+            "{run_detail}"
+        );
+        assert!(
+            run_detail.contains("transcript .rodent/runs/test.jsonl"),
+            "{run_detail}"
+        );
+        assert!(
+            run_detail.contains("calls: 1 total · 1 allowed"),
+            "{run_detail}"
+        );
+        click_owner(&mut app, run_idx);
+
+        // Keyboard flow: Tab selects a tool, Enter toggles its expansion.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .await;
+        assert_eq!(app.focus_tool, Some(tool_idx));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert!(app.expanded_items.contains(&tool_idx));
+        let keyboard = render(&mut app, 120, 40);
+        assert!(keyboard.contains("policy ALLOW"), "{keyboard}");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .await;
         assert!(app.focus_tool.is_none());
-        let after = render(&mut app, 120, 40);
-        assert!(!after.contains("Tool detail"), "{after}");
     }
 
     #[tokio::test]
@@ -2717,26 +2970,51 @@ mod tests {
             message: "unknown tool \"bad_tool\"".into(),
         })));
         let text = render(&mut app, 110, 36);
-        assert!(text.contains("DENY [EGRESS_DENY]"), "{text}");
-        assert!(
-            text.contains("blocked before adapter · not executed"),
-            "{text}"
-        );
-        assert!(text.contains("INPUT REJECTED [unknown_tool]"), "{text}");
-        assert!(text.contains("no network request"), "{text}");
+        assert!(text.contains("▸ ✗ web_search x · EGRESS_DENY"), "{text}");
+        assert!(text.contains("▸ ! bad_tool · unknown_tool"), "{text}");
+        assert!(!text.contains("blocked before adapter"), "{text}");
+        assert!(!text.contains("no network request"), "{text}");
 
-        // Focus the denied tool and confirm the detail panel says it never ran.
+        // Tab selects the denied tool; Enter expands policy details inline.
+        let denied_idx = app
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::ToolCall { id, .. } if id == "c-deny"))
+            .unwrap();
+        let bad_idx = app
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::ToolCall { id, .. } if id == "c-bad"))
+            .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .await;
+        assert_eq!(app.focus_tool, Some(denied_idx));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
         let detail = render(&mut app, 120, 40);
-        assert!(detail.contains("Tool detail · web_search"), "{detail}");
-        assert!(detail.contains("DENY · blocked · EGRESS_DENY"), "{detail}");
         assert!(
-            detail.contains("BLOCKED BEFORE ADAPTER · not executed"),
+            detail.contains("policy DENY · blocked · EGRESS_DENY"),
             "{detail}"
+        );
+        assert!(
+            detail.contains("blocked before adapter · not executed"),
+            "{detail}"
+        );
+        assert!(detail.contains("trace fw:deny"), "{detail}");
+        assert!(detail.contains("model received"), "{detail}");
+        click_owner(&mut app, bad_idx);
+        let bad_detail = render(&mut app, 120, 40);
+        assert!(
+            bad_detail.contains("input rejected · unknown_tool · no network request"),
+            "{bad_detail}"
+        );
+        assert!(
+            bad_detail.contains("unknown tool \"bad_tool\""),
+            "{bad_detail}"
         );
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .await;
+        app.expanded_items.clear();
 
         // Scrolling disables auto-follow until End re-enables it.
         app.auto_scroll = true;
@@ -2813,10 +3091,10 @@ mod tests {
         assert!(Path::new(app.transcript_path.as_ref().unwrap()).exists());
         let text = render(&mut app, 110, 36);
         assert!(text.contains("› say hi"), "{text}");
-        assert!(text.contains("assistant · turn 1 · test-model"), "{text}");
         assert!(text.contains("hello back"), "{text}");
         assert!(text.contains("run completed"), "{text}");
-        assert!(text.contains("completed · 1 turns"), "{text}");
+        assert!(text.contains("completed · 1 turns · 10 tok"), "{text}");
+        assert!(!text.contains("assistant · turn"), "{text}");
 
         app.handle_paste("/transcript").await;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -2886,10 +3164,6 @@ mod tests {
         assert_eq!(cleaned, "a    b\nc[31mred\nnext");
         assert_eq!(truncate_display("héllo", 4), "hél…");
         assert_eq!(truncate_display("abc", 10), "abc");
-        assert_eq!(
-            first_nonempty_line("\n  \nfirst line\nsecond"),
-            "first line"
-        );
         assert_eq!(clip_text("abcdef", 3), "abc…");
         let wrapped = wrap_plain("abcd efgh", 4);
         assert_eq!(wrapped, vec!["abcd", " efg", "h"]);

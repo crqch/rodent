@@ -30,6 +30,14 @@ before `0.2.0`.
   runs; `/sessions`, `/resume <n|id>`, `/new`, and `--new` manage history.
   `rodent-agent` is now configless by default instead of requiring a harness
   JSON file.
+- **Compact terminal transcript**: tool calls and run summaries are collapsed to
+  one line by default (status glyph, tool name, concise argument summary, short
+  failure hint); clicking a row or summary expands/collapses inline details
+  (args, policy verdict/code/rule/flow, trace layers and steps/evaluations,
+  completion, adapter timing/output, run stats/transcript). Keyboard selection
+  uses Tab/Shift+Tab + Enter on an empty prompt; mouse wheel scrolls; the
+  header/status/hints were reduced to compact chrome, following OpenCode's
+  compact one-line-tool / expand-on-demand transcript pattern.
 - **Direct policy/client loop in Rust**: strict harness config parsing/defaults
   and validation, same API-key resolution order and 0600 checks (redacted key
   type), Unix-socket `rodentd` client (`/v1/health`, `/v1/authorize`,

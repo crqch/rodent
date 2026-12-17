@@ -134,45 +134,60 @@ prefilled in the composer and is not automatically sent.
 ## TUI guide
 
 ```text
- rodent-agent · agent scout · model deepseek-v4.1-flash @ opencode.ai · rodentd ok 0.1.0-beta.1 · key env OPENCODE_API_KEY · ready
- ...
- › [ALLOW] web_search -> web.search.atlas.rodent
-     authorized · AUTHORIZED · rule egress research-eg-01 · flow fl-000001 · 4 ms
-     trace dns:ok → fw:ok → svc:ok
-     executed ok · 201 B · 1 ms
-     output: 5 synthetic results for request {"input":"rust async runtimes"} (top hit: docs-1.example).
+ rodent-agent · builder · deepseek-v4.1-flash · rodentd ok 0.1.0-beta.1 · ready
+ › read hello.txt
+
+ The file says hello world.
+
+ ▸ ✓ repo_read hello.txt
+ ▸ ✓ run completed · 1 turn · 1 tool · 10 tok · 200 ms
  ...
  ┌ Prompt ──────────────────────────────────────────────────────────────────────┐
- │ …                                                                            │
+ │ Type a prompt...                                                             │
  └──────────────────────────────────────────────────────────────────────────────┘
- Enter send · Alt+Enter newline · Tab inspect tool · PgUp/PgDn scroll · Esc cancel · /help
+ Enter send · Alt+Enter newline · click expand · PgUp/PgDn scroll · Esc cancel · /help
 ```
 
-- **Header**: agent, model, base host, `rodentd` health/version or `offline`,
-  non-secret key source, and idle/running/stopping/ready state.
-- **Transcript**: user prompts, streaming assistant text with per-turn latency
-  and token/allowance usage, tool calls with policy decision, trace layers,
-  adapter status/output summary, run-end summaries, and notices.
-- **Tool detail panel**: press **Tab** / **Shift+Tab** to cycle tool calls and
-  open a side/bottom panel with pretty-printed arguments, the policy decision
-  and trace (matched rules, steps, rule evaluations), completion result, bytes,
-  execution timing, adapter error, completion error, and capped tool output.
-  **Esc** closes the panel when idle.
+- **Header**: agent, model, `rodentd` health/version or `offline`, and
+  idle/running/stopping/ready state. Key source, socket, workspace, and session
+  details live in `/status`.
+- **Compact transcript**: user prompts, assistant text (no per-turn model
+  header), collapsed one-line tool rows, one compact run-summary line, and
+  notices. Tool rows show only an expand arrow, status glyph, tool name, a
+  concise argument summary (path, query, command, URL), and a short failure
+  hint when relevant. Hidden by default: policy metadata, trace steps/evals,
+  args JSON, completion status, timing, output, and run totals.
+- **Click to expand**: click any tool row or run-summary line to toggle its
+  inline details; click again (or any line in the expanded block) to collapse.
+  Mouse wheel scrolls the transcript. Expanded tool details include
+  pretty-printed args, policy verdict/code/rule/flow/latency, trace layers and
+  steps/rule evaluations, completion result, adapter status, byte/exec timing,
+  errors, and capped output. Expanded run summaries show full errors, token
+  split, allowance, call counts, run id, workspace, duration, and transcript
+  path.
+- **Keyboard expansion**: **Tab** / **Shift+Tab** selects a tool call; with an
+  empty prompt, **Enter** toggles its expansion. **Esc** cancels an active run
+  or clears the selection. (When there is text in the prompt, Enter sends it.)
 - **Composer**: multi-line prompt editor with history (**Up/Down**), word/line
   navigation, and bracketed paste (control characters are stripped). The cursor
   is hidden while the help overlay is open.
-- **Run status/hints**: elapsed time, active turn, cancel progress, or the last
-  run's completed/limit/error summary. `PgUp`/`PgDn`/`Home`/`End` scroll the
-  transcript; scrolling up pauses auto-follow and `End` resumes it.
+- **Run status/hints**: elapsed time, active turn, cancel progress, or a short
+  last-run summary (`completed · 2 turns · 15 tok · 1.2s`).
+  `PgUp`/`PgDn`/`Home`/`End` scroll the transcript; scrolling up pauses
+  auto-follow and `End` resumes it. Mouse capture is enabled for click/wheel;
+  terminal-native drag-to-select remains available via your terminal's usual
+  override key (commonly Shift+drag).
 
 ### Keys
 
-| Key | Action |
+| Key / mouse | Action |
 |---|---|
-| `Enter` | send prompt / submit slash command |
+| `Enter` | send prompt / submit slash command; with an empty prompt, expand/collapse the selected tool call |
 | `Alt+Enter`, `Shift+Enter`, `Ctrl+J` | insert newline |
-| `Esc` | cancel active run; otherwise close tool detail |
-| `Tab` / `Shift+Tab` | cycle and inspect tool calls |
+| `Esc` | cancel active run; otherwise clear tool selection |
+| `Tab` / `Shift+Tab` | select a tool call for keyboard expansion |
+| **Click** a tool row or run summary | expand/collapse its inline section |
+| **Mouse wheel** | scroll transcript |
 | `PgUp` / `PgDn` / `Home` / `End` | scroll transcript |
 | `Up` / `Down` | prompt history |
 | `Left` / `Right` / `Delete` / `Backspace` | edit prompt |
@@ -416,7 +431,7 @@ non-streaming JSON, retries, and errors; adapter security and process-group
 tests (`cmd.run`, `fs.*`, `http.fetch` SSRF/redirect/truncation); agent loop
 tests for allow/deny/complete-failure/input errors/persistence/budgets/
 cancellation/wall-clock and exact transcript record order/shape; and TUI
-rendering/interaction tests using ratatui `TestBackend`.
+rendering/interaction tests using ratatui `TestBackend` (compact defaults, click/mouse and keyboard expansion/collapse).
 
 ## Removed web workbench
 
