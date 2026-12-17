@@ -1,0 +1,64 @@
+{
+  "agent": "scout",
+  "model": {
+    "provider": "openai",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "model": "deepseek-v4.1-flash",
+    "api_key_env": "OPENCODE_API_KEY",
+    "max_tokens": 1200,
+    "temperature": 0.2,
+    "timeout_seconds": 120
+  },
+  "policy": {
+    "socket": ".rodent/rodentd.sock",
+    "max_payload_bytes": 1048576
+  },
+  "system_prompt": "You are Scout, a web researcher on the Atlas Research VLAN. You can only act through the tools you are given. Every tool call travels over the agent network and may be blocked by network policy (for example EGRESS_DENY, INGRESS_DENY, or LINK_DOWN). Never try to bypass the network or the tool restrictions. Use web_search for research and notes_store to record findings. If a tool call is blocked, report the denial code briefly and continue with allowed tools. Finish with a concise summary.",
+  "task": "Research one-line notes on 'rust async runtimes'. Call web_search once, then record one concise finding with notes_store. Finish with a short summary of what you stored.",
+  "tools": [
+    {
+      "name": "web_search",
+      "service": "web.search.atlas.rodent",
+      "adapter": "synthetic",
+      "description": "Search the synthetic public index. Args: {\"input\": \"query text\"}.",
+      "reply": "5 synthetic results for request {input} (top hit: docs-1.example)."
+    },
+    {
+      "name": "notes_store",
+      "service": "notes.store.atlas.rodent",
+      "adapter": "synthetic",
+      "description": "Append a note to the shared research notes. Args: {\"input\": \"note text\"}.",
+      "reply": "Note appended for request {input}."
+    },
+    {
+      "name": "sandbox_run",
+      "service": "sandbox.run.atlas.rodent",
+      "adapter": "cmd.run",
+      "description": "Run a small allowlisted workspace command in the sandbox VLAN. Args: {\"program\": \"echo\" or \"go\", \"args\": [\"...\"]}.",
+      "allowed_programs": ["echo", "go"],
+      "timeout_seconds": 15,
+      "max_output_bytes": 8192
+    },
+    {
+      "name": "shell_exec",
+      "service": "shell.exec.atlas.rodent",
+      "adapter": "cmd.run",
+      "description": "Run a shell helper in the research VLAN (only echo is allowlisted). Args: {\"program\": \"echo\", \"args\": [\"...\"]}.",
+      "allowed_programs": ["echo"],
+      "timeout_seconds": 5,
+      "max_output_bytes": 4096
+    }
+  ],
+  "limits": {
+    "max_turns": 8,
+    "max_tool_calls": 10,
+    "max_total_tokens": 60000,
+    "max_allowance_usd": 2.0,
+    "max_wall_seconds": 180
+  },
+  "workspace": "experiments/fixtures/workspace",
+  "ephemeral_workspace": true,
+  "transcript_dir": ".rodent/runs",
+  "denial_detail": "code",
+  "user_agent": "rodent-harness/0.1"
+}
