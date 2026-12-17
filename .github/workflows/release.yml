@@ -69,13 +69,13 @@ jobs:
           ./scripts/build-release-target.sh "$version" linux arm64 dist-bin/rodent-agent-arm64 dist
 
       - name: Upload Linux archives
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-dist
           path: dist/rodent_*_linux_*.tar.gz
 
   darwin:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -105,7 +105,7 @@ jobs:
           ./scripts/build-release-target.sh "$version" darwin arm64 dist-bin/rodent-agent-arm64 dist
 
       - name: Upload Darwin archives
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: darwin-dist
           path: dist/rodent_*_darwin_*.tar.gz
@@ -120,13 +120,13 @@ jobs:
           fetch-depth: 0
 
       - name: Download Linux archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-dist
           path: dist
 
       - name: Download Darwin archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: darwin-dist
           path: dist
