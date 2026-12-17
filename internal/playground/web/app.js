@@ -1725,7 +1725,7 @@ function buildRunStrip(run, start) {
   const model = str(runObj.model || startObj.model);
   const baseUrl = str(runObj.base_url || startObj.base_url);
   const task = str(runObj.task || startObj.task);
-  const startedAt = runObj.started_at || (startObj.user_agent ? "" : "");
+  const startedAt = runObj.started_at || "";
 
   const top = h(
     "div",
@@ -1748,10 +1748,7 @@ function buildRunStrip(run, start) {
 function buildTurnCard(turn, run, serviceMap, arrivals) {
   const responses = turn.responses;
   const requestedCount = turn.order.length;
-  const isFinal =
-    responses.length > 0 &&
-    responses.every((r) => !Array.isArray(r.tool_calls) || r.tool_calls.length === 0) &&
-    requestedCount === 0;
+  const isFinal = responses.length > 0 && requestedCount === 0;
 
   let latency = 0;
   let hasLatency = false;
@@ -3874,6 +3871,7 @@ function startPolling(runId) {
         if (wasActive) {
           state.activeRunId = null;
           state.cancelPending = false;
+          state.runActionError = null;
         }
         renderSidebarStatus();
         renderScenarioList();

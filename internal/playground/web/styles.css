@@ -141,6 +141,8 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
   background-color: var(--paper);
   background-image: radial-gradient(rgba(19, 36, 29, 0.045) 0.8px, transparent 0.9px);
   background-size: 20px 20px;
@@ -416,6 +418,8 @@ code {
 }
 
 .scenario-nav {
+  min-width: 0;
+  max-width: 100%;
   margin-top: 19px;
 }
 
@@ -423,6 +427,8 @@ code {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .scenario-btn {
@@ -585,6 +591,8 @@ code {
 }
 
 .provider-box {
+  min-width: 0;
+  max-width: 100%;
   margin-top: 18px;
   padding-top: 16px;
   border-top: 1px solid rgba(244, 239, 224, 0.14);
@@ -663,10 +671,12 @@ code {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   margin-top: 9px;
   color: #c6d1c7;
   font-size: 12px;
   line-height: 1.42;
+  overflow-wrap: anywhere;
 }
 
 .side-note p {
@@ -701,10 +711,14 @@ code {
 }
 
 .sidebar-foot {
+  min-width: 0;
+  max-width: 100%;
   padding-top: 2px;
 }
 
 .daemon-card {
+  min-width: 0;
+  max-width: 100%;
   padding: 10px;
   border: 1px solid rgba(244, 239, 224, 0.15);
   border-radius: var(--radius-md);
@@ -715,6 +729,8 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .lamp {
@@ -752,8 +768,9 @@ code {
 }
 
 .daemon-text {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
+  overflow: hidden;
 }
 
 .daemon-title {
@@ -761,10 +778,12 @@ code {
   font-size: 13px;
   font-weight: 700;
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .daemon-detail {
   margin-top: 2px;
+  max-width: 100%;
   overflow: hidden;
   color: var(--cream-dim);
   font-family: var(--font-mono);
@@ -824,7 +843,9 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
   margin-top: 11px;
 }
 
@@ -1488,6 +1509,13 @@ code {
   font-size: 12px;
   line-height: 1.3;
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.meta-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .meta-chip .icon {
@@ -3497,9 +3525,15 @@ code {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 6px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.end-meta-line .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .transcript-path {
@@ -4425,6 +4459,7 @@ code {
   color: var(--deny-ink);
   font-size: 11.5px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .run-btn-note.is-warn {
@@ -4826,11 +4861,14 @@ code {
     flex-wrap: wrap;
     gap: 5px 8px;
     flex: 1 1 280px;
+    min-width: 0;
+    max-width: 100%;
     padding: 7px 9px;
   }
 
   .daemon-head {
     flex: 1 1 auto;
+    min-width: 0;
   }
 
   .daemon-error {
@@ -4982,11 +5020,14 @@ code {
   }
 
   .daemon-card {
-    flex-basis: 100%;
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
   }
 
   .sidebar-links {
     width: 100%;
+    min-width: 0;
     justify-content: space-between;
   }
 
