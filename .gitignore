@@ -1,0 +1,6 @@
+/rodent
+/bin/
+/rodent.net
+/.rodent/
+*.test
+coverage.out
