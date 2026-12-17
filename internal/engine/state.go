@@ -19,7 +19,8 @@ const (
 	MaxFlows       = 200
 	FlowTimeout    = 5 * time.Minute
 	DNSTTL         = 60 * time.Second
-	PendingTimeout = 2 * time.Minute
+	PendingTimeout = 10 * time.Minute
+	MaxPending     = 128
 )
 
 type State struct {

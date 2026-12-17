@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -361,10 +362,16 @@ func TestRunLimitsAndPolicyErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "max_turns") || sum.Status != "limit_exceeded" {
 			t.Fatalf("err=%v summary=%+v", err, sum)
 		}
+		if len(pol.authReqs) != 0 || len(pol.compReqs) != 0 || sum.ToolCalls != 0 || sum.AllowedCalls != 0 {
+			t.Fatalf("final-turn tool calls must not execute: auths=%d completes=%d summary=%+v", len(pol.authReqs), len(pol.compReqs), sum)
+		}
 		recs := readTranscript(t, tr)
 		end := recs[len(recs)-1]
 		if end["type"] != "run_end" || end["status"] != "limit_exceeded" {
 			t.Fatalf("run_end = %+v", end)
+		}
+		if len(recordsOfType(recs, "policy_decision")) != 0 || len(recordsOfType(recs, "tool_result")) != 0 {
+			t.Fatalf("unexpected policy/tool records on final turn: %+v", recs)
 		}
 	})
 	t.Run("max_tool_calls", func(t *testing.T) {
@@ -460,6 +467,51 @@ func TestRunLimitsAndPolicyErrors(t *testing.T) {
 		pc := recordsOfType(recs, "policy_complete")
 		if len(pc) != 1 || pc[0]["ok"] != false {
 			t.Fatalf("policy_complete records = %+v", pc)
+		}
+		trs := recordsOfType(recs, "tool_result")
+		if len(trs) != 1 || trs[0]["executed"] != true || trs[0]["allowed"] != true {
+			t.Fatalf("tool_result must record the executed side effect on complete failure: %+v", trs)
+		}
+		if ce, _ := trs[0]["completion_error"].(string); ce == "" {
+			t.Fatalf("tool_result missing completion_error: %+v", trs[0])
+		}
+	})
+	t.Run("wall_clock_during_tool_still_completes_and_records", func(t *testing.T) {
+		if _, err := exec.LookPath("sh"); err != nil {
+			t.Skip("sh not available")
+		}
+		ws := t.TempDir()
+		specs := []toolkit.Spec{{
+			Name: "run", Service: "sandbox.run.atlas.rodent", Adapter: "cmd.run",
+			Description: "run", AllowedPrograms: []string{"sh"}, TimeoutSeconds: 5,
+		}}
+		cfg := baseConfig(ws, specs)
+		cfg.Limits.MaxTurns = 3
+		cfg.Limits.MaxWallSeconds = 1
+		prog := &scriptedProvider{turns: []*provider.ChatResponse{
+			toolTurn(provider.ToolCall{ID: "s1", Name: "run", Arguments: `{"program":"sh","args":["-c","sleep 5"]}`}),
+			textTurn("never reached", 0),
+		}}
+		pol := &fakePolicy{}
+		runner := newTestRunner(t, cfg, prog, pol)
+		tr := filepath.Join(t.TempDir(), "wallclock.jsonl")
+		sum, err := runner.Run(context.Background(), harness.RunOptions{TranscriptPath: tr})
+		if err == nil || sum.Status != "limit_exceeded" || !strings.Contains(err.Error(), "wall-clock") {
+			t.Fatalf("err=%v summary=%+v", err, sum)
+		}
+		// The adapter was canceled by the wall clock, but Complete used an
+		// independent context and succeeded.
+		if len(pol.compReqs) != 1 || len(pol.authReqs) != 1 {
+			t.Fatalf("policy auths=%d completes=%d, want 1/1", len(pol.authReqs), len(pol.compReqs))
+		}
+		recs := readTranscript(t, tr)
+		pc := recordsOfType(recs, "policy_complete")
+		if len(pc) != 1 || pc[0]["ok"] != true {
+			t.Fatalf("policy_complete records = %+v", pc)
+		}
+		trs := recordsOfType(recs, "tool_result")
+		if len(trs) != 1 || trs[0]["executed"] != true || trs[0]["allowed"] != true {
+			t.Fatalf("tool_result records = %+v", trs)
 		}
 	})
 }

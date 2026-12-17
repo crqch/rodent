@@ -839,6 +839,11 @@ func (e *Engine) authorizeAllowed(tr *Trace, srcHost *model.Host, srcLan *model.
 		LinkID:     linkID,
 	}
 	e.State.Runtime.Pending = append(e.State.Runtime.Pending, pending)
+	if len(e.State.Runtime.Pending) > MaxPending {
+		// Evict the oldest pending authorizations; callers must complete flows
+		// promptly and expired entries are already pruned at Authorize start.
+		e.State.Runtime.Pending = append([]PendingFlow(nil), e.State.Runtime.Pending[len(e.State.Runtime.Pending)-MaxPending:]...)
+	}
 	return &Authorization{FlowID: tr.FlowID, Allowed: true, Trace: tr}
 }
 

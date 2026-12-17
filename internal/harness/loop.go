@@ -64,6 +64,8 @@ type RunSummary struct {
 	DurationMS       int64   `json:"duration_ms"`
 }
 
+const completeCallTimeout = 15 * time.Second
+
 type limitError struct{ msg string }
 
 func (e *limitError) Error() string { return e.msg }
@@ -266,19 +268,42 @@ func (r *Runner) handleToolCall(ctx context.Context, turn, idx int, tc provider.
 	}
 	completeSummary := truncateRunes(oneLine(resultSummary), 200)
 
+	errText := ""
+	if execErr != nil {
+		errText = execErr.Error()
+	}
+	toolResultFields := map[string]any{
+		"turn": turn, "tool_call_index": idx, "tool_call_id": tc.ID, "tool": tool.Name, "service": tool.Service,
+		"allowed": true, "executed": true, "tool_ok": ok, "flow_id": authResp.FlowID,
+		"output": modelOut, "output_bytes": outputBytes, "summary": resultSummary, "error": errText,
+		"exec_ms": execMS,
+	}
+
+	// Completion must not inherit a canceled run context: the adapter has
+	// already produced (or attempted) side effects and the audit trail must
+	// still be recorded. Use an independent, short bounded context.
+	completeCtx, cancelComplete := context.WithTimeout(context.Background(), completeCallTimeout)
 	compStart := time.Now()
-	compResp, compErr := r.PolicyClient.Complete(ctx, policy.CompleteRequest{
+	compResp, compErr := r.PolicyClient.Complete(completeCtx, policy.CompleteRequest{
 		FlowID:    authResp.FlowID,
 		Response:  preview,
 		BytesResp: outputBytes,
 		Summary:   completeSummary,
 		Synthetic: false,
 	})
+	cancelComplete()
 	if compErr != nil {
 		_ = record("policy_complete", map[string]any{
 			"turn": turn, "tool_call_index": idx, "tool_call_id": tc.ID, "tool": tool.Name,
 			"flow_id": authResp.FlowID, "ok": false, "error": compErr.Error(),
 		})
+		// Record that the adapter ran even though completion failed; otherwise
+		// the transcript would hide an executed side effect.
+		toolResultFields["completion_error"] = compErr.Error()
+		if rerr := record("tool_result", toolResultFields); rerr != nil {
+			return "", fmt.Errorf("policy complete failed for %s (flow %s): %v; additionally failed to record tool_result: %w",
+				tool.Name, authResp.FlowID, compErr, rerr)
+		}
 		return "", fmt.Errorf("policy complete failed for %s (flow %s): %w", tool.Name, authResp.FlowID, compErr)
 	}
 	var verdict, code string
@@ -292,17 +317,7 @@ func (r *Runner) handleToolCall(ctx context.Context, turn, idx int, tc provider.
 	}); err != nil {
 		return "", err
 	}
-
-	errText := ""
-	if execErr != nil {
-		errText = execErr.Error()
-	}
-	if err := record("tool_result", map[string]any{
-		"turn": turn, "tool_call_index": idx, "tool_call_id": tc.ID, "tool": tool.Name, "service": tool.Service,
-		"allowed": true, "executed": true, "tool_ok": ok, "flow_id": authResp.FlowID,
-		"output": modelOut, "output_bytes": outputBytes, "summary": resultSummary, "error": errText,
-		"exec_ms": execMS,
-	}); err != nil {
+	if err := record("tool_result", toolResultFields); err != nil {
 		return "", err
 	}
 	rule := ""
@@ -443,7 +458,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (sum *RunSummary, ret
 			summary.Status = "limit_exceeded"
 		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			summary.Status = "limit_exceeded"
-			return limitf("limit_exceeded: wall-clock limit of %ds exceeded", limits.MaxWallSeconds)
+			return limitf("limit_exceeded: wall-clock limit of %ds exceeded (%v)", limits.MaxWallSeconds, err)
 		} else {
 			summary.Status = "error"
 		}
@@ -549,6 +564,11 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (sum *RunSummary, ret
 			return summary, nil
 		}
 
+		if turn >= limits.MaxTurns {
+			// No turn remains to consume tool results. Do not authorize or
+			// execute side-effecting adapters on the final model call.
+			return summary, fail(limitf("limit_exceeded: max_turns reached (%d) before a final answer; refusing to execute %d tool call(s) on the final turn", limits.MaxTurns, len(msg.ToolCalls)))
+		}
 		for idx, tc := range msg.ToolCalls {
 			if summary.ToolCalls+1 > limits.MaxToolCalls {
 				return summary, fail(limitf("limit_exceeded: tool-call budget exceeded (%d)", limits.MaxToolCalls))
@@ -559,9 +579,6 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (sum *RunSummary, ret
 				return summary, fail(err)
 			}
 			messages = append(messages, provider.Message{Role: "tool", ToolCallID: tc.ID, Content: content})
-		}
-		if turn == limits.MaxTurns {
-			return summary, fail(limitf("limit_exceeded: max_turns reached (%d) before a final answer", limits.MaxTurns))
 		}
 	}
 	return summary, fail(errors.New("unreachable: turn loop exited"))
