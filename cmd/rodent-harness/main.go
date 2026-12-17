@@ -50,6 +50,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdRun(args[1:], stdout, stderr)
 	case "validate":
 		return cmdValidate(args[1:], stdout, stderr)
+	case "ui":
+		return cmdUI(args[1:], stdout, stderr)
 	default:
 		return usageErr(stderr, "unknown command %q\nrun 'rodent-harness help'", args[0])
 	}
@@ -61,6 +63,7 @@ func printHelp(w io.Writer) {
 USAGE
   rodent-harness run --config <file> [--task TEXT | --task-file FILE] [options]
   rodent-harness validate --config <file> [options]
+  rodent-harness ui [--addr 127.0.0.1:0] [--scenario-root DIR] [options]
   rodent-harness version
   rodent-harness help
 
@@ -95,6 +98,17 @@ Every model tool call is sent to rodentd /v1/authorize first. A real tool
 adapter runs only when the network returns allowed=true; /v1/complete then
 records the real response size and trace. Denied calls return a network error
 to the model. A JSONL transcript is always written for completed runs.
+
+UI PLAYGROUND OPTIONS
+  --addr HOST:PORT       loopback listen address (default 127.0.0.1:0 random port)
+  --scenario-root DIR    directory containing scenarios.json (default experiments)
+  --transcript-dir DIR   transcript directory (default .rodent/runs)
+  --state FILE           engine state file (default $RODENT_STATE or .rodent/state.json)
+  --socket PATH          override every scenario's rodentd Unix socket
+  Opens a local-only loopback bench for demo/live scenario runs, a causal
+  timeline, run history, and read-only topology/reachability. The printed URL
+  contains a one-time session link and is exchanged for an HttpOnly cookie.
+  No admin endpoints are added to rodentd; keys stay server-side.
 
 EXIT CODES
   0  run completed (even if some tool calls were blocked by policy)

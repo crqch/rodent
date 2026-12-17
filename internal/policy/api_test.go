@@ -23,6 +23,13 @@ func TestSocketClientAuthorizeCompleteAndErrors(t *testing.T) {
 	defer ln.Close()
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(policy.HealthResponse{Status: "ok", Version: "0.1.0-beta.1"})
+	})
 	mux.HandleFunc("/v1/authorize", func(w http.ResponseWriter, r *http.Request) {
 		var req policy.AuthorizeRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -72,6 +79,10 @@ func TestSocketClientAuthorizeCompleteAndErrors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	health, err := c.Health(ctx)
+	if err != nil || health.Status != "ok" || health.Version != "0.1.0-beta.1" {
+		t.Fatalf("health = %+v err=%v", health, err)
+	}
 	auth, err := c.Authorize(ctx, policy.AuthorizeRequest{Agent: "scout", Target: "web.search", Payload: "hello", MaxPayload: 1 << 20})
 	if err != nil {
 		t.Fatalf("authorize: %v", err)

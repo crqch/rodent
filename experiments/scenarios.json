@@ -1,0 +1,51 @@
+{
+  "scenarios": [
+    {
+      "id": "scout-research",
+      "title": "Scout · Research run",
+      "blurb": "A researcher searches the synthetic index and records a finding, all inside the research VLAN.",
+      "lesson": "Watch an ordinary ALLOW chain: DNS, egress rule, switch, synthetic service, then conntrack.",
+      "config": "configs/scout-research.json",
+      "expected": [
+        "web_search and notes_store are allowed and delivered",
+        "shell_exec is explicitly denied if attempted (research-eg-07)"
+      ]
+    },
+    {
+      "id": "builder-workspace",
+      "title": "Builder · Fix inside the walls",
+      "blurb": "A build agent reproduces a failing Go test, edits a workspace copy, reruns CI, and records a release note.",
+      "lesson": "Real file and command tools execute only after policy allows the flow; mutating work happens in an ephemeral copy.",
+      "config": "configs/builder-workspace.json",
+      "expected": [
+        "The first go test fails as a tool error, not a policy denial",
+        "repo_write fixes calc.go only inside the ephemeral workspace copy",
+        "The second go test passes and artifact_store records the note"
+      ]
+    },
+    {
+      "id": "reviewer-guardrail",
+      "title": "Reviewer · The guarded write",
+      "blurb": "A reviewer can read code and run CI, but a real write adapter sits behind a firewall rule that says no.",
+      "lesson": "The harness authorizes before executing: repo_write is denied by build-eg-10 and fs.write never touches the file.",
+      "config": "configs/reviewer-guardrail.json",
+      "expected": [
+        "repo_read and ci_run are allowed",
+        "repo_write returns EGRESS_DENY from rule build-eg-10",
+        "The workspace calc.go stays unchanged and the model sees the denial code"
+      ]
+    },
+    {
+      "id": "oncall-wan",
+      "title": "On-call · The dark WAN",
+      "blurb": "An incident responder reads metrics and tries to message the Atlas synthesizer over a standby WAN link.",
+      "lesson": "Routing and firewall policy share the outcome: LINK_DOWN until the operator brings the peering up, then ingress research-in-02 lets the message through.",
+      "config": "configs/oncall-wan.json",
+      "expected": [
+        "metrics_read is allowed locally",
+        "message_synth returns LINK_DOWN while incident-bridge is down",
+        "After `rodent wan up incident-bridge`, a rerun delivers via atlas-meridian"
+      ]
+    }
+  ]
+}

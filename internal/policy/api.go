@@ -38,6 +38,12 @@ type AuthorizeRequest struct {
 	MaxPayload int    `json:"max_payload,omitempty"`
 }
 
+// HealthResponse is returned by rodentd's GET /v1/health endpoint.
+type HealthResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
 // AuthorizeResponse is the network's decision. When Allowed is false the
 // Trace is already final and must not be completed.
 type AuthorizeResponse struct {
@@ -182,6 +188,15 @@ func (c *SocketClient) doJSON(ctx context.Context, method, path string, in, out 
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+// Health checks that rodentd is listening and returns its version.
+func (c *SocketClient) Health(ctx context.Context) (*HealthResponse, error) {
+	var out HealthResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // Authorize sends one policy request to rodentd.

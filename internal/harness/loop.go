@@ -30,6 +30,10 @@ type Runner struct {
 	BaseURL      string
 	Logf         func(format string, args ...any)
 	Now          func() time.Time
+	// EventSink, when set, receives each transcript record after it is written
+	// to JSONL (same shape as the line). It is for local live observers such
+	// as the playground UI. Implementations must not block; errors are ignored.
+	EventSink func(record map[string]any)
 }
 
 // RunOptions are per-invocation overrides. Task falls back to Config.Task.
@@ -38,6 +42,9 @@ type RunOptions struct {
 	RunID          string
 	SessionID      string
 	TranscriptPath string
+	// Labels are small, non-secret strings stored in the transcript's
+	// run_start record (for example scenario id/title and demo/live mode).
+	Labels map[string]string
 }
 
 // RunSummary is returned to the CLI and written as the final transcript record.
@@ -396,6 +403,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (sum *RunSummary, ret
 		if err := enc.Encode(rec); err != nil {
 			return fmt.Errorf("write transcript: %w", err)
 		}
+		if r.EventSink != nil {
+			r.EventSink(rec)
+		}
 		return nil
 	}
 
@@ -479,10 +489,15 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (sum *RunSummary, ret
 		toolInfo = append(toolInfo, map[string]any{"name": t.Name, "service": t.Service, "description": t.Description})
 		specs = append(specs, provider.ToolSpec{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
+	labels := make(map[string]string, len(opts.Labels))
+	for k, v := range opts.Labels {
+		labels[k] = v
+	}
 	if err := record("run_start", map[string]any{
 		"run_id": runID, "session_id": sessionID, "agent": cfg.Agent, "model": summary.Model,
 		"base_url": r.BaseURL, "user_agent": cfg.UserAgent, "task": task, "system_prompt": r.SystemPrompt,
 		"workspace": cfg.Workspace, "tools": toolInfo, "limits": limits, "denial_detail": cfg.DenialDetail,
+		"labels": labels,
 	}); err != nil {
 		return summary, fail(err)
 	}
