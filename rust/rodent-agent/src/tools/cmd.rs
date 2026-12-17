@@ -70,7 +70,27 @@ pub async fn exec(
 
     // One pipe shared by stdout and stderr keeps output ordering and caps memory.
     let mut fds = [0i32; 2];
+    #[cfg(target_os = "linux")]
     let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    #[cfg(not(target_os = "linux"))]
+    let rc = {
+        // macOS (and other Unixes) lack pipe2; create a pipe and set
+        // close-on-exec on both ends so descendants cannot inherit them.
+        let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        if rc == 0 {
+            for fd in fds {
+                if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                    let err = io::Error::last_os_error();
+                    unsafe {
+                        libc::close(fds[0]);
+                        libc::close(fds[1]);
+                    }
+                    return Err(format!("set close-on-exec on output pipe: {err}"));
+                }
+            }
+        }
+        rc
+    };
     if rc != 0 {
         return Err(format!(
             "create output pipe: {}",
