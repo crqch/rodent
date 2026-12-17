@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/crqch/rodent/internal/harness/provider"
 	"github.com/crqch/rodent/internal/harness/toolkit"
 	"github.com/crqch/rodent/internal/policy"
 )
@@ -21,6 +22,7 @@ const (
 	DefaultModel         = "deepseek-v4.1-flash"
 	DefaultAPIKeyEnv     = "OPENCODE_API_KEY"
 	DefaultUserAgent     = "rodent-harness/0.1"
+	DemoModel            = "demo-scripted"
 	DefaultTranscriptDir = ".rodent/runs"
 	DefaultMaxPayload    = 1 << 20 // 1 MiB of canonical tool arguments
 	// maxConfigPayloadBytes leaves enough room for JSON escaping and the
@@ -45,17 +47,19 @@ type Config struct {
 	UserAgent          string         `json:"user_agent,omitempty"`
 }
 
-// ModelConfig selects the OpenAI-compatible chat completions endpoint.
+// ModelConfig selects the OpenAI-compatible chat completions endpoint or the
+// scripted, zero-key demo provider.
 type ModelConfig struct {
-	Provider       string   `json:"provider,omitempty"` // only "openai" is supported
-	BaseURL        string   `json:"base_url,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	APIKeyEnv      string   `json:"api_key_env,omitempty"`
-	APIKeyFile     string   `json:"api_key_file,omitempty"`
-	MaxTokens      int      `json:"max_tokens,omitempty"`
-	Temperature    *float64 `json:"temperature,omitempty"`
-	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
-	MaxRetries     *int     `json:"max_retries,omitempty"`
+	Provider       string                  `json:"provider,omitempty"` // "openai" (default) or "demo"
+	BaseURL        string                  `json:"base_url,omitempty"`
+	Model          string                  `json:"model,omitempty"`
+	APIKeyEnv      string                  `json:"api_key_env,omitempty"`
+	APIKeyFile     string                  `json:"api_key_file,omitempty"`
+	MaxTokens      int                     `json:"max_tokens,omitempty"`
+	Temperature    *float64                `json:"temperature,omitempty"`
+	TimeoutSeconds int                     `json:"timeout_seconds,omitempty"`
+	MaxRetries     *int                    `json:"max_retries,omitempty"`
+	DemoTurns      []provider.ScriptedTurn `json:"demo_turns,omitempty"`
 }
 
 // PolicyConfig points the harness at rodentd's Unix socket.
@@ -108,7 +112,11 @@ func (c *Config) ApplyDefaults() error {
 	}
 	c.Model.BaseURL = strings.TrimRight(strings.TrimSpace(c.Model.BaseURL), "/")
 	if c.Model.Model == "" {
-		c.Model.Model = DefaultModel
+		if c.Model.Provider == "demo" {
+			c.Model.Model = DemoModel
+		} else {
+			c.Model.Model = DefaultModel
+		}
 	}
 	if c.Model.APIKeyEnv == "" {
 		c.Model.APIKeyEnv = DefaultAPIKeyEnv
@@ -154,18 +162,45 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Agent) == "" {
 		return fmt.Errorf("config: agent is required")
 	}
-	if c.Model.Provider != "openai" {
-		return fmt.Errorf("config: unsupported model.provider %q (only \"openai\" is supported)", c.Model.Provider)
+	switch c.Model.Provider {
+	case "openai":
+		u, err := url.Parse(c.Model.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("config: model.base_url must be an http(s) URL, got %q", c.Model.BaseURL)
+		}
+		if strings.TrimSpace(c.Model.Model) == "" {
+			return fmt.Errorf("config: model.model is required")
+		}
+		if strings.TrimSpace(c.Model.APIKeyEnv) == "" {
+			return fmt.Errorf("config: model.api_key_env is required")
+		}
+	case "demo":
+		if len(c.Model.DemoTurns) == 0 {
+			return fmt.Errorf("config: model.demo_turns is required when model.provider is \"demo\"")
+		}
+		if strings.TrimSpace(c.Model.Model) == "" {
+			return fmt.Errorf("config: model.model is required")
+		}
+	default:
+		return fmt.Errorf("config: unsupported model.provider %q (use \"openai\" or \"demo\")", c.Model.Provider)
 	}
-	u, err := url.Parse(c.Model.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("config: model.base_url must be an http(s) URL, got %q", c.Model.BaseURL)
+	if len(c.Model.DemoTurns) > 100 {
+		return fmt.Errorf("config: model.demo_turns must contain at most 100 turns")
 	}
-	if strings.TrimSpace(c.Model.Model) == "" {
-		return fmt.Errorf("config: model.model is required")
-	}
-	if strings.TrimSpace(c.Model.APIKeyEnv) == "" {
-		return fmt.Errorf("config: model.api_key_env is required")
+	for i, turn := range c.Model.DemoTurns {
+		if strings.TrimSpace(turn.Content) == "" && len(turn.ToolCalls) == 0 {
+			return fmt.Errorf("config: model.demo_turns[%d] is empty (needs content or tool_calls)", i)
+		}
+		for j, tc := range turn.ToolCalls {
+			if strings.TrimSpace(tc.Name) == "" {
+				return fmt.Errorf("config: model.demo_turns[%d].tool_calls[%d].name is required", i, j)
+			}
+			raw := strings.TrimSpace(tc.Arguments)
+			var obj map[string]any
+			if raw == "" || json.Unmarshal([]byte(raw), &obj) != nil || obj == nil {
+				return fmt.Errorf("config: model.demo_turns[%d].tool_calls[%d].arguments must be a JSON object string", i, j)
+			}
+		}
 	}
 	if c.Model.MaxTokens < 0 {
 		return fmt.Errorf("config: model.max_tokens must be >= 0")

@@ -2,10 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/crqch/rodent/internal/cli"
+	"github.com/crqch/rodent/internal/daemon"
 )
 
 func testConfig(t *testing.T, name string) string {
@@ -124,5 +131,107 @@ func TestCLIRunFailsFastOnMissingKeyOrDaemon(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "missing.sock")
 	if code := runCLI([]string{"run", "--config", cfg, "--socket", sock}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "rodentd is not reachable") {
 		t.Fatalf("missing daemon with default key file: code=%d err=%q", code, errOut.String())
+	}
+}
+
+func TestCLIDemoScenariosRunWithoutKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENCODE_API_KEY", "")
+	fixture, err := filepath.Abs(filepath.Join("..", "..", "experiments", "fixtures", "workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	sock := filepath.Join(work, "rodentd.sock")
+	state := filepath.Join(work, "state.json")
+	runsDir := filepath.Join(work, "runs")
+	srv, err := daemon.New(daemon.Options{SocketPath: sock, StatePath: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn, derr := net.DialTimeout("unix", sock, 50*time.Millisecond)
+		if derr == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon socket not ready: %v", derr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Validate with --demo needs no API key and reports the demo provider.
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"validate", "--demo", "--config", testConfig(t, "scout-research.json"), "--workspace", fixture, "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("demo validate: code=%d err=%q out=%s", code, errOut.String(), out.String())
+	}
+	var validation map[string]any
+	if err := json.Unmarshal(out.Bytes(), &validation); err != nil {
+		t.Fatalf("validate json: %v", err)
+	}
+	if validation["provider"] != "demo" || validation["base_url"] != "demo://scripted" || validation["api_key_required"] != false || validation["demo_turns"].(float64) != 3 {
+		t.Fatalf("demo validation = %+v", validation)
+	}
+
+	// Run the scout demo with zero key/cost and verify policy-routed tools.
+	out.Reset()
+	errOut.Reset()
+	if code := runCLI([]string{"run", "--demo", "--config", testConfig(t, "scout-research.json"), "--workspace", fixture, "--socket", sock, "--transcript-dir", runsDir, "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("demo scout run: code=%d err=%q out=%s", code, errOut.String(), out.String())
+	}
+	var sum map[string]any
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("scout summary json: %v\n%s", err, out.String())
+	}
+	if sum["status"] != "completed" || sum["model"] != "demo-scripted" || sum["base_url"] != "demo://scripted" ||
+		sum["turns"].(float64) != 3 || sum["tool_calls"].(float64) != 2 || sum["allowed_calls"].(float64) != 2 ||
+		sum["denied_calls"].(float64) != 0 || sum["total_tokens"].(float64) != 360 || sum["allowance_usd"].(float64) != 0 {
+		t.Fatalf("scout demo summary = %+v", sum)
+	}
+	if !strings.Contains(sum["final_message"].(string), "Demo complete") {
+		t.Fatalf("scout demo final message = %q", sum["final_message"])
+	}
+	data, err := os.ReadFile(sum["transcript_path"].(string))
+	if err != nil || !bytes.Contains(data, []byte(`"type":"policy_decision"`)) || !bytes.Contains(data, []byte(`"research-eg-01"`)) {
+		t.Fatalf("scout transcript missing policy audit: err=%v", err)
+	}
+
+	// WAN demo: LINK_DOWN before the operator brings the peering up, allowed after.
+	runOncall := func() map[string]any {
+		t.Helper()
+		var o, e bytes.Buffer
+		if code := runCLI([]string{"run", "--demo", "--config", testConfig(t, "oncall-wan.json"), "--socket", sock, "--transcript-dir", runsDir, "--json"}, &o, &e); code != 0 {
+			t.Fatalf("oncall demo run: code=%d err=%q out=%s", code, e.String(), o.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(o.Bytes(), &m); err != nil {
+			t.Fatalf("oncall summary json: %v", err)
+		}
+		return m
+	}
+	down := runOncall()
+	if down["allowed_calls"].(float64) != 1 || down["denied_calls"].(float64) != 1 || down["tool_calls"].(float64) != 2 {
+		t.Fatalf("oncall down summary = %+v", down)
+	}
+	var cliOut, cliErr bytes.Buffer
+	if code := cli.Run([]string{"--state", state, "--no-color", "wan", "up", "incident-bridge"}, &cliOut, &cliErr, nil); code != 0 || !strings.Contains(cliOut.String(), "UP") {
+		t.Fatalf("operator wan up failed: code=%d out=%q err=%q", code, cliOut.String(), cliErr.String())
+	}
+	up := runOncall()
+	if up["allowed_calls"].(float64) != 2 || up["denied_calls"].(float64) != 0 {
+		t.Fatalf("oncall up summary = %+v", up)
 	}
 }

@@ -7,7 +7,30 @@
     "api_key_env": "OPENCODE_API_KEY",
     "max_tokens": 1000,
     "temperature": 0.2,
-    "timeout_seconds": 120
+    "timeout_seconds": 120,
+    "demo_turns": [
+      {
+        "tool_calls": [
+          {
+            "id": "demo-1",
+            "name": "metrics_read",
+            "arguments": "{\"input\":\"last 5m\"}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-2",
+            "name": "message_synth",
+            "arguments": "{\"input\":\"Status check from on-call: any active incidents?\"}"
+          }
+        ]
+      },
+      {
+        "content": "Demo incident note: metrics_read returned synthetic production metrics (1 allowed). message_synth was attempted to synth.atlas.rodent; its outcome is shown in the policy decision (LINK_DOWN while incident-bridge is down; delivered via atlas-meridian after `rodent wan up incident-bridge`)."
+      }
+    ]
   },
   "policy": {
     "socket": ".rodent/rodentd.sock",

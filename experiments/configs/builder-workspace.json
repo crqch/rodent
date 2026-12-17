@@ -7,7 +7,62 @@
     "api_key_env": "OPENCODE_API_KEY",
     "max_tokens": 1600,
     "temperature": 0.2,
-    "timeout_seconds": 120
+    "timeout_seconds": 120,
+    "demo_turns": [
+      {
+        "tool_calls": [
+          {
+            "id": "demo-1",
+            "name": "ci_run",
+            "arguments": "{\"program\":\"go\",\"args\":[\"test\",\"./...\"]}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-2",
+            "name": "repo_read",
+            "arguments": "{\"path\":\"calc.go\"}"
+          },
+          {
+            "id": "demo-3",
+            "name": "repo_read",
+            "arguments": "{\"path\":\"calc_test.go\"}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-4",
+            "name": "repo_write",
+            "arguments": "{\"path\":\"calc.go\",\"content\":\"package workspace\\n\\n// Add returns the sum of a and b.\\nfunc Add(a, b int) int {\\n\\treturn a + b\\n}\\n\"}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-5",
+            "name": "ci_run",
+            "arguments": "{\"program\":\"go\",\"args\":[\"test\",\"./...\"]}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-6",
+            "name": "artifact_store",
+            "arguments": "{\"input\":\"Fixed Add to return a + b; go test passes.\"}"
+          }
+        ]
+      },
+      {
+        "content": "Demo complete: reproduced the failing Add test, fixed calc.go to return a + b, reran go test ./... successfully, and recorded the release note with artifact_store."
+      }
+    ]
   },
   "policy": {
     "socket": ".rodent/rodentd.sock",
@@ -33,7 +88,9 @@
       "service": "ci.run.northstar.rodent",
       "adapter": "cmd.run",
       "description": "Run an allowlisted command in the workspace to verify changes. Only the 'go' program is allowed (for example args [\"test\", \"./...\"]). Args: {\"program\": \"go\", \"args\": [\"test\", \"./...\"]}.",
-      "allowed_programs": ["go"],
+      "allowed_programs": [
+        "go"
+      ],
       "timeout_seconds": 30,
       "max_output_bytes": 32768
     },

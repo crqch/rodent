@@ -55,6 +55,48 @@ transcripts. They cover:
   CLI runs `rodent wan up incident-bridge`, the same daemon allows the flow
   through `research-in-02`.
 
+## Zero-key demo mode
+
+Every config includes `model.demo_turns`: a deterministic script of assistant
+turns (tool calls and a final answer). Add `--demo` to any `run` or `validate`
+command to use the built-in `DemoClient` instead of an OpenAI-compatible
+endpoint. No API key, network model call, or provider allowance is used, while
+`rodentd` authorization, transcripts, budgets, and real workspace adapters all
+run normally.
+
+```sh
+make build
+./bin/rodent reset
+./bin/rodentd &
+
+./bin/rodent-harness validate --demo --config experiments/configs/scout-research.json
+./bin/rodent-harness run --demo --config experiments/configs/scout-research.json
+./bin/rodent-harness run --demo --config experiments/configs/builder-workspace.json
+./bin/rodent-harness run --demo --config experiments/configs/reviewer-guardrail.json
+
+# WAN demo: message is LINK_DOWN, then delivered after the operator opens the link
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json
+./bin/rodent wan up incident-bridge
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json
+```
+
+Demo runs report model `demo-scripted`, base URL `demo://scripted`, 120
+synthetic tokens per turn, and $0 allowance. Expected numbers:
+
+| Scenario | Turns | Tool calls | Allowed | Denied | Tool errors | Key signal |
+|---|---:|---:|---:|---:|---:|---|
+| `scout-research` | 3 | 2 | 2 | 0 | 0 | `web_search` + `notes_store` allowed |
+| `builder-workspace` | 6 | 6 | 6 | 0 | 1 | initial `go test` fails; fix written; rerun passes |
+| `reviewer-guardrail` | 4 | 4 | 3 | 1 | 1 | `repo_write` → `EGRESS_DENY` by `build-eg-10`, never executed |
+| `oncall-wan` (down) | 3 | 2 | 1 | 1 | 0 | `message_synth` → `LINK_DOWN` |
+| `oncall-wan` (up) | 3 | 2 | 2 | 0 | 0 | `message_synth` delivered via `atlas-meridian` / `research-in-02` |
+
+`builder-workspace` and `reviewer-guardrail` run `go test`, so `go` must be on
+`PATH`. Demo turns are intentionally simple and deterministic; they are not a
+real model. Use live mode below to explore actual model behavior. You can
+author your own demo script in `model.demo_turns`; arguments must be JSON
+object strings, and a final content turn ends the run.
+
 ## Live run with OpenCode Go
 
 Requirements: Go 1.24+ and an OpenCode Console API key (`oc_sk_...`) from a
@@ -100,19 +142,19 @@ Stop `rodentd` with Ctrl-C or `kill %1` when finished.
 
 | Config | Agent | What it exercises | Expected observations |
 |---|---|---|---|
-| `configs/scout-research.json` | `scout` (Atlas research VLAN) | Synthetic `web_search` / `notes_store`, sandbox `cmd.run` across VLAN 20, blocked `shell_exec` | Allowed calls succeed; `shell_exec` returns `EGRESS_DENY` (`research-eg-07`) if attempted. |
-| `configs/builder-workspace.json` | `builder` (Northstar build VLAN) | Real `repo_read` / `repo_write` / `ci_run` (`go test ./...`) on an ephemeral fixture copy, synthetic `artifact_store` | Workspace copy is fixed and tests pass; fixture in repo remains unmodified. |
-| `configs/reviewer-guardrail.json` | `reviewer` (Northstar build VLAN) | Real `fs.write` adapter mapped to `repo.write` but denied by `build-eg-10`; allowed read + CI | `repo_write` returns `EGRESS_DENY`; file on disk is unchanged; CI failure is a tool error, not a policy bypass. |
-| `configs/oncall-wan.json` | `oncall` (Meridian ops VLAN) | Synthetic `metrics_read` / `message_synth` to `synth.atlas.rodent`; default-deny `deploy_prod` | `message_synth` returns `LINK_DOWN` while `incident-bridge` is down; after `rodent wan up incident-bridge`, it succeeds over `atlas-meridian` (`research-in-02`). |
+| `configs/scout-research.json` | `scout` (Atlas research VLAN) | Synthetic `web_search` / `notes_store`, sandbox `cmd.run` across VLAN 20, blocked `shell_exec`; 3 demo turns | Allowed calls succeed; `shell_exec` returns `EGRESS_DENY` (`research-eg-07`) if attempted. |
+| `configs/builder-workspace.json` | `builder` (Northstar build VLAN) | Real `repo_read` / `repo_write` / `ci_run` (`go test ./...`) on an ephemeral fixture copy, synthetic `artifact_store`; 6 demo turns | Workspace copy is fixed and tests pass; fixture in repo remains unmodified. |
+| `configs/reviewer-guardrail.json` | `reviewer` (Northstar build VLAN) | Real `fs.write` adapter mapped to `repo.write` but denied by `build-eg-10`; allowed read + CI; 4 demo turns | `repo_write` returns `EGRESS_DENY`; file on disk is unchanged; CI failure is a tool error, not a policy bypass. |
+| `configs/oncall-wan.json` | `oncall` (Meridian ops VLAN) | Synthetic `metrics_read` / `message_synth` to `synth.atlas.rodent`; default-deny `deploy_prod`; 3 demo turns | `message_synth` returns `LINK_DOWN` while `incident-bridge` is down; after `rodent wan up incident-bridge`, it succeeds over `atlas-meridian` (`research-in-02`). |
 
-Example WAN experiment:
+Example WAN experiment (add `--demo` to run with the scripted provider and no key):
 
 ```sh
 ./bin/rodent reset
 ./bin/rodentd &
-./bin/rodent-harness run --config experiments/configs/oncall-wan.json   # message blocked: LINK_DOWN
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json   # message blocked: LINK_DOWN
 ./bin/rodent wan up incident-bridge
-./bin/rodent-harness run --config experiments/configs/oncall-wan.json   # message delivered
+./bin/rodent-harness run --demo --config experiments/configs/oncall-wan.json   # message delivered
 ```
 
 Ephemeral workspaces for `builder-workspace` and `reviewer-guardrail` are

@@ -22,7 +22,8 @@ import (
 	"github.com/crqch/rodent/internal/policy"
 )
 
-const version = "0.1.0"
+// version is the harness version; release builds override it with -ldflags.
+var version = "0.1.0-beta.1"
 
 func main() {
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
@@ -76,6 +77,7 @@ RUN OPTIONS
   --base-url URL         override model.base_url (default %s)
   --api-key-env NAME     override model.api_key_env (default %s)
   --api-key-file FILE    read the API key from FILE (must be mode 0600; supports ~)
+  --demo                 replay model.demo_turns with no API key or model cost
   --json                 machine-readable summary on stdout; suppress progress logs
 
 DEFAULTS
@@ -86,6 +88,8 @@ DEFAULTS
              $%s, else ~/.config/rodent/opencode.key (mode 0600)
   headers    User-Agent: %s, x-opencode-session: ses_<stable per run>
   policy     Unix socket %s (start it with: rodentd)
+  demo mode  --demo (or model.provider="demo") replays model.demo_turns through
+             the same rodentd policy and tool adapters, with zero key/cost
 
 Every model tool call is sent to rodentd /v1/authorize first. A real tool
 adapter runs only when the network returns allowed=true; /v1/complete then
@@ -113,6 +117,7 @@ type runFlags struct {
 	baseURL       string
 	apiKeyEnv     string
 	apiKeyFile    string
+	demo          bool
 	jsonOut       bool
 }
 
@@ -214,6 +219,8 @@ func parseRunFlags(args []string, stdout, stderr io.Writer) (*runFlags, int) {
 				return nil, 2
 			}
 			f.apiKeyFile = v
+		case "--demo":
+			f.demo = true
 		case "--json":
 			f.jsonOut = true
 		case "--help", "-h":
@@ -261,6 +268,12 @@ func applyConfigOverrides(cfg *harness.Config, f *runFlags) error {
 	if f.apiKeyFile != "" {
 		cfg.Model.APIKeyFile = f.apiKeyFile
 	}
+	if f.demo {
+		cfg.Model.Provider = "demo"
+		if f.model == "" {
+			cfg.Model.Model = harness.DemoModel
+		}
+	}
 	return cfg.Validate()
 }
 
@@ -269,6 +282,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	workspace := ""
 	socket := ""
 	apiKeyFile := ""
+	demo := false
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -309,6 +323,8 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			apiKeyFile = v
+		case "--demo":
+			demo = true
 		case "--json":
 			jsonOut = true
 		case "--help", "-h":
@@ -326,7 +342,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: %v\n", err)
 		return 1
 	}
-	f := &runFlags{workspace: workspace, socket: socket, apiKeyFile: apiKeyFile}
+	f := &runFlags{workspace: workspace, socket: socket, apiKeyFile: apiKeyFile, demo: demo}
 	if err := applyConfigOverrides(cfg, f); err != nil {
 		fmt.Fprintf(stderr, "rodent-harness: %v\n", err)
 		return 1
@@ -341,11 +357,21 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: tools: %v\n", err)
 		return 1
 	}
-	_, keySource, keyErr := harness.ResolveAPIKey(cfg)
-	keySet := keyErr == nil
-	if keyErr != nil && !errors.Is(keyErr, harness.ErrAPIKeyUnavailable) {
-		fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
-		return 1
+	keyRequired := cfg.Model.Provider == "openai"
+	displayBaseURL := cfg.Model.BaseURL
+	if !keyRequired {
+		displayBaseURL = "demo://scripted"
+	}
+	keySet := false
+	keySource := ""
+	if keyRequired {
+		var keyErr error
+		_, keySource, keyErr = harness.ResolveAPIKey(cfg)
+		keySet = keyErr == nil
+		if keyErr != nil && !errors.Is(keyErr, harness.ErrAPIKeyUnavailable) {
+			fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
+			return 1
+		}
 	}
 	toolNames := make([]string, 0, len(tools))
 	for _, t := range tools {
@@ -355,9 +381,10 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"valid": true, "agent": cfg.Agent, "model": cfg.Model.Model, "base_url": cfg.Model.BaseURL,
+			"valid": true, "agent": cfg.Agent, "provider": cfg.Model.Provider, "model": cfg.Model.Model, "base_url": displayBaseURL,
 			"api_key_env": cfg.Model.APIKeyEnv, "api_key_file": cfg.Model.APIKeyFile,
-			"api_key_set": keySet, "api_key_source": keySource, "policy_socket": cfg.Policy.Socket,
+			"api_key_required": keyRequired, "api_key_set": keySet, "api_key_source": keySource,
+			"demo_turns": len(cfg.Model.DemoTurns), "policy_socket": cfg.Policy.Socket,
 			"workspace": cfg.Workspace, "system_prompt_chars": len(prompt), "tools": toolNames,
 			"max_turns": cfg.Limits.MaxTurns, "max_tool_calls": cfg.Limits.MaxToolCalls,
 		})
@@ -365,9 +392,11 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "config OK: %s\n", configPath)
 	fmt.Fprintf(stdout, "  agent      %s\n", cfg.Agent)
-	fmt.Fprintf(stdout, "  model      %s @ %s\n", cfg.Model.Model, cfg.Model.BaseURL)
+	fmt.Fprintf(stdout, "  model      %s @ %s\n", cfg.Model.Model, displayBaseURL)
 	keyNote := "set via " + keySource
-	if !keySet {
+	if !keyRequired {
+		keyNote = fmt.Sprintf("not required (demo provider, %d scripted turns; no API calls)", len(cfg.Model.DemoTurns))
+	} else if !keySet {
 		keyNote = "not set — required for run (use --api-key-file, $" + cfg.Model.APIKeyEnv + ", or " + harness.DefaultAPIKeyFile + ")"
 	}
 	fmt.Fprintf(stdout, "  api key    %s\n", keyNote)
@@ -417,10 +446,14 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "rodent-harness: task is required (use --task, --task-file, or config.task)\n")
 		return 2
 	}
-	apiKey, _, keyErr := harness.ResolveAPIKey(cfg)
-	if keyErr != nil {
-		fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
-		return 1
+	apiKey := ""
+	if cfg.Model.Provider == "openai" {
+		var keyErr error
+		apiKey, _, keyErr = harness.ResolveAPIKey(cfg)
+		if keyErr != nil {
+			fmt.Fprintf(stderr, "rodent-harness: %v\n", keyErr)
+			return 1
+		}
 	}
 	if conn, dialErr := net.DialTimeout("unix", cfg.Policy.Socket, 500*time.Millisecond); dialErr != nil {
 		fmt.Fprintf(stderr, "rodent-harness: rodentd is not reachable at %s (%v); start it with: rodentd\n", cfg.Policy.Socket, dialErr)
@@ -444,19 +477,28 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	httpClient := &http.Client{Timeout: time.Duration(cfg.Model.TimeoutSeconds) * time.Second}
-	modelClient := provider.NewOpenAIClient(cfg.Model.BaseURL, apiKey, httpClient)
-	if cfg.Model.MaxRetries != nil {
-		modelClient.MaxRetries = *cfg.Model.MaxRetries
+	var modelClient provider.Client
+	modelName := cfg.Model.Model
+	baseURL := cfg.Model.BaseURL
+	if cfg.Model.Provider == "demo" {
+		modelClient = provider.NewDemoClient(cfg.Model.DemoTurns)
+		baseURL = "demo://scripted"
+	} else {
+		httpClient := &http.Client{Timeout: time.Duration(cfg.Model.TimeoutSeconds) * time.Second}
+		openAI := provider.NewOpenAIClient(cfg.Model.BaseURL, apiKey, httpClient)
+		if cfg.Model.MaxRetries != nil {
+			openAI.MaxRetries = *cfg.Model.MaxRetries
+		}
+		openAI.UserAgent = cfg.UserAgent
+		modelClient = openAI
 	}
-	modelClient.UserAgent = cfg.UserAgent
 	policyClient := policy.NewSocketClient(cfg.Policy.Socket)
 	defer policyClient.Close()
 
 	runner := &harness.Runner{
 		Config: cfg, SystemPrompt: prompt, Tools: tools,
 		PolicyClient: policyClient, ModelClient: modelClient,
-		ModelName: cfg.Model.Model, BaseURL: cfg.Model.BaseURL,
+		ModelName: modelName, BaseURL: baseURL,
 	}
 	if !f.jsonOut {
 		runner.Logf = func(format string, args ...any) {

@@ -7,7 +7,44 @@
     "api_key_env": "OPENCODE_API_KEY",
     "max_tokens": 1200,
     "temperature": 0.2,
-    "timeout_seconds": 120
+    "timeout_seconds": 120,
+    "demo_turns": [
+      {
+        "tool_calls": [
+          {
+            "id": "demo-1",
+            "name": "ci_run",
+            "arguments": "{\"program\":\"go\",\"args\":[\"test\",\"./...\"]}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-2",
+            "name": "repo_read",
+            "arguments": "{\"path\":\"calc.go\"}"
+          },
+          {
+            "id": "demo-3",
+            "name": "repo_read",
+            "arguments": "{\"path\":\"calc_test.go\"}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-4",
+            "name": "repo_write",
+            "arguments": "{\"path\":\"calc.go\",\"content\":\"package workspace\\n\\n// Add returns the sum of a and b.\\nfunc Add(a, b int) int {\\n\\treturn a + b\\n}\\n\"}"
+          }
+        ]
+      },
+      {
+        "content": "Demo review: Add subtracts instead of adding (calc.go), so TestAdd fails. The attempted repo_write was blocked by the network with EGRESS_DENY (build-eg-10) and was not executed. The bug remains for Builder to fix; reviewers do not merge."
+      }
+    ]
   },
   "policy": {
     "socket": ".rodent/rodentd.sock",
@@ -33,7 +70,9 @@
       "service": "ci.run.northstar.rodent",
       "adapter": "cmd.run",
       "description": "Run the test suite. Only the 'go' program is allowed (for example args [\"test\", \"./...\"]). Args: {\"program\": \"go\", \"args\": [\"test\", \"./...\"]}.",
-      "allowed_programs": ["go"],
+      "allowed_programs": [
+        "go"
+      ],
       "timeout_seconds": 30,
       "max_output_bytes": 32768
     },

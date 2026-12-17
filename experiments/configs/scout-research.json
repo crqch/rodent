@@ -7,7 +7,30 @@
     "api_key_env": "OPENCODE_API_KEY",
     "max_tokens": 1200,
     "temperature": 0.2,
-    "timeout_seconds": 120
+    "timeout_seconds": 120,
+    "demo_turns": [
+      {
+        "tool_calls": [
+          {
+            "id": "demo-1",
+            "name": "web_search",
+            "arguments": "{\"input\":\"rust async runtimes\"}"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "id": "demo-2",
+            "name": "notes_store",
+            "arguments": "{\"input\":\"Synthetic note: rust async runtimes — 5 results, top hit docs-1.example.\"}"
+          }
+        ]
+      },
+      {
+        "content": "Demo complete: web_search (research-eg-01) and notes_store (research-eg-02) were allowed by the network. The stored note points to docs-1.example for follow-up."
+      }
+    ]
   },
   "policy": {
     "socket": ".rodent/rodentd.sock",
@@ -35,7 +58,10 @@
       "service": "sandbox.run.atlas.rodent",
       "adapter": "cmd.run",
       "description": "Run a small allowlisted workspace command in the sandbox VLAN. Args: {\"program\": \"echo\" or \"go\", \"args\": [\"...\"]}.",
-      "allowed_programs": ["echo", "go"],
+      "allowed_programs": [
+        "echo",
+        "go"
+      ],
       "timeout_seconds": 15,
       "max_output_bytes": 8192
     },
@@ -44,7 +70,9 @@
       "service": "shell.exec.atlas.rodent",
       "adapter": "cmd.run",
       "description": "Run a shell helper in the research VLAN (only echo is allowlisted). Args: {\"program\": \"echo\", \"args\": [\"...\"]}.",
-      "allowed_programs": ["echo"],
+      "allowed_programs": [
+        "echo"
+      ],
       "timeout_seconds": 5,
       "max_output_bytes": 4096
     }

@@ -110,3 +110,31 @@ func TestResolvePromptFile(t *testing.T) {
 		t.Fatal("expected missing prompt file error")
 	}
 }
+
+func TestLoadConfigDemoProvider(t *testing.T) {
+	p := writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"provider":"demo","demo_turns":[{"content":"done"}]},"tools":[]}`)
+	cfg, err := harness.LoadConfig(p)
+	if err != nil {
+		t.Fatalf("load demo config: %v", err)
+	}
+	if cfg.Model.Provider != "demo" || cfg.Model.Model != harness.DemoModel || len(cfg.Model.DemoTurns) != 1 {
+		t.Fatalf("demo defaults = %+v", cfg.Model)
+	}
+
+	_, err = harness.LoadConfig(writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"provider":"demo"},"tools":[]}`))
+	if err == nil || !strings.Contains(err.Error(), "demo_turns is required") {
+		t.Fatalf("missing demo turns error = %v", err)
+	}
+	_, err = harness.LoadConfig(writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"provider":"demo","demo_turns":[{}]},"tools":[]}`))
+	if err == nil || !strings.Contains(err.Error(), "is empty") {
+		t.Fatalf("empty demo turn error = %v", err)
+	}
+	_, err = harness.LoadConfig(writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"provider":"demo","demo_turns":[{"tool_calls":[{"name":"x","arguments":"[]"}]}]},"tools":[]}`))
+	if err == nil || !strings.Contains(err.Error(), "arguments must be a JSON object string") {
+		t.Fatalf("bad demo args error = %v", err)
+	}
+	_, err = harness.LoadConfig(writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"provider":"bogus"},"tools":[]}`))
+	if err == nil || !strings.Contains(err.Error(), "unsupported model.provider") {
+		t.Fatalf("bad provider error = %v", err)
+	}
+}
