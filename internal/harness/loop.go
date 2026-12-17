@@ -32,7 +32,7 @@ type Runner struct {
 	Now          func() time.Time
 	// EventSink, when set, receives each transcript record after it is written
 	// to JSONL (same shape as the line). It is for local live observers such
-	// as the playground UI. Implementations must not block; errors are ignored.
+	// as the terminal agent client. Implementations must not block; errors are ignored.
 	EventSink func(record map[string]any)
 }
 

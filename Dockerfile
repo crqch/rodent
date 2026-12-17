@@ -1,7 +1,20 @@
 # syntax=docker/dockerfile:1
-# Experimental beta image. The final image keeps the Go toolchain so the
+# Experimental beta image. The final image ships the Go reference binaries
+# and the Rust rodent-agent terminal client, and keeps the Go toolchain so the
 # builder/reviewer demo scenarios (cmd.run "go test ./...") work offline
 # without an API key.
+
+FROM rust:1-bookworm AS rust-build
+
+WORKDIR /src/rust
+
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/rodent-agent/Cargo.toml rodent-agent/Cargo.toml
+COPY rust/rodent-agent/src rodent-agent/src
+
+RUN cargo build --release --locked -p rodent-agent \
+ && mkdir -p /out \
+ && cp target/release/rodent-agent /out/rodent-agent
 
 FROM golang:1.24-bookworm AS build
 
@@ -23,7 +36,9 @@ RUN CGO_ENABLED=0 go build -trimpath \
 FROM golang:1.24-bookworm
 
 RUN useradd --create-home --shell /bin/bash rodent
+COPY --from=rust-build /out/rodent-agent /usr/local/bin/
 COPY --from=build /out/rodent /out/rodentd /out/rodent-harness /usr/local/bin/
+COPY --chown=rodent:rodent --from=rust-build /out/rodent-agent /home/rodent/lab/
 COPY --chown=rodent:rodent --from=build /out/rodent /out/rodentd /out/rodent-harness /home/rodent/lab/
 COPY --chown=rodent:rodent LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md Dockerfile .dockerignore /home/rodent/lab/
 COPY --chown=rodent:rodent docs /home/rodent/lab/docs

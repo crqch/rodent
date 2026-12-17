@@ -11,39 +11,50 @@ before `0.2.0`.
 
 ### Added
 
-- **Local harness workbench (`rodent-harness ui`)**: loopback-only single-user
-  web workbench with an embedded, self-hosted frontend (no Node/CDN). It adds a
-  managed config library (`--config-root`, default `.rodent/configs`), read-only
-  starter templates from `experiments/scenarios.json`, and a full config editor
-  for agent/task/system prompt, model/provider and demo turns, tools/adapters
-  (`synthetic`, `fs.*`, `cmd.run`, `http.fetch`), limits, relative workspace,
-  denial detail, and user agent. Supports New config, Duplicate/Revert/Save,
-  inline delete confirmation, JSON import/export as strict CLI-runnable configs,
-  and inline or saved runs in Demo/Live mode. Includes the live causal timeline
-  (model turns → tool calls → policy decisions/rule/trace layers → adapter
-  results → final answer), cancel support, transcript-reconstructed run
-  history, and read-only Network and Reachability tabs.
-- **Workbench config API** (`GET/POST /api/v1/configs`,
-  `GET/PUT/DELETE /api/v1/configs/{id}`, `/configs/validate`,
-  `/configs/export`) plus inline `config` and `config_id` support on
-  `POST /api/v1/runs` (`scenario_id` remains a legacy alias). Strict decoding
-  rejects unknown fields; validation reports per-config key availability and
-  demo/live readiness. Config IDs are slug filenames; template IDs are
-  reserved; workspace paths must resolve inside `--workspace-root` (symlink and
-  traversal escapes rejected); `system_prompt_file`, `model.api_key_file`,
-  `policy.socket`, and `transcript_dir` stay server-side/CLI and are not
-  editable from the browser.
-- **Security and session model**: session-link token exchanged for an
-  `HttpOnly`/`SameSite=Strict` cookie, loopback `Host`/`Origin` checks,
-  `X-Rodent-Request: 1` on all mutating methods, bounded strict JSON bodies,
-  strict CSP, DOM text-only rendering of untrusted model/tool/trace data, and
-  API keys never exposed in responses or transcripts.
-- **Additive harness hooks**: `Runner.EventSink` for live transcript-record
-  observers, `RunOptions.Labels` stored in `run_start`, `harness.ParseConfig`
-  for strict in-memory config validation, and `policy.SocketClient.Health` for
-  daemon preflight. `rodentd` and its data-plane endpoints are unchanged.
-- **Docs**: [`docs/WORKBENCH.md`](docs/WORKBENCH.md) covering quickstart,
-  flags, config rules, local API, security model, and known gaps.
+- **Terminal-native agent client (`rodent-agent`)**: a Rust full-screen TUI
+  (`ratatui` + `crossterm`) that is the live harness client. It streams
+  OpenAI-compatible Chat Completions responses, renders conversation turns and
+  tool calls live, shows policy decisions/trace layers and a tool detail panel
+  (arguments, matched rules, trace steps/evaluations, completion, output,
+  errors), and supports prompt history, multiline editing, paste sanitization,
+  transcript scrolling, slash commands (`/help`, `/new`, `/model`, `/tools`,
+  `/status`, `/transcript`, `/quit`), cancellation, and an offline-`rodentd`
+  header/warning. Live-model only: no demo provider, gallery, or browser UI.
+- **Direct policy/client loop in Rust**: strict harness config parsing/defaults
+  and validation, same API-key resolution order and 0600 checks (redacted key
+  type), Unix-socket `rodentd` client (`/v1/health`, `/v1/authorize`,
+  `/v1/complete`), session conversation memory, per-run limits (turns, tool
+  calls, tokens, allowance, wall clock), authorize-before-execute gating with
+  denial-detail modes, fail-closed completion auditing, and per-run JSONL
+  transcripts with the Go harness record shape.
+- **Rust adapters with security parity**: `synthetic`, workspace-scoped
+  `fs.read`/`fs.write`/`fs.list` (traversal/symlink/binary/size guards),
+  allowlisted `cmd.run` (sanitized environment, workspace cwd, timeout and
+  cancellation process-group kill, capped output), and `http.fetch` (host
+  allowlists, public-IP-only IPv4/IPv6 SSRF guards with pinned DNS, redirect
+  revalidation, caps, `allow_private` opt-in).
+- **Rust tests and docs**: offline tests with fake Unix-socket daemon, fake SSE
+  and JSON OpenAI-compatible server, adapter security cases, agent loop
+  allow/deny/budget/cancel/transcript tests, and ratatui `TestBackend` UI tests;
+  Cargo workspace/toolchain/lockfile, Makefile `rust-*` targets, CI Rust job,
+  and [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
+- **Additive Go harness hooks**: `Runner.EventSink`, `RunOptions.Labels`,
+  `harness.ParseConfig`, and `policy.SocketClient.Health` remain available to
+  the reference Go harness; `rodentd` and its data-plane endpoints are
+  unchanged.
+
+### Removed
+
+- **Unreleased browser workbench**: removed `rodent-harness ui`,
+  `internal/playground` (embedded HTML/CSS/JS/fonts, workbench config API, and
+  tests), `experiments/scenarios.json`, web workbench docs, and related UI
+  references. The Go `rodent-harness run`/`validate` commands remain as the
+  reference CLI, including scripted `--demo` mode.
+
+### Changed
+
+- The primary interactive client is now the terminal-native Rust
+  `rodent-agent` TUI. Go `rodent-harness` is documented as the reference CLI.
 
 ## [0.1.0-beta.1] - 2026-12-17
 
@@ -130,9 +141,9 @@ First public beta of the rodent agent-network stack.
 - Live model runs require an API key and provider access; OpenCode Go's
   free-tier models are not available to external harnesses. Demo mode is
   scripted, not a real model.
-- No GUI/playground UI in this release; see
-  [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md) for the proposed
-  local playground layer.
+- No GUI/playground UI in this release (the proposed local UI layer was later
+  replaced by the terminal-native Rust client; see
+  [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md)).
 - No MCP bridge or drop-in adapter for existing coding-agent harnesses yet.
   `rodentd` is a data-plane policy API, not a model/chat endpoint.
 - No NAT, IPv6 packet forwarding, IP fragmentation, DNS negative caching, or

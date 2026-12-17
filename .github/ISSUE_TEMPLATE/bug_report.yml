@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `rodent version`, `rodentd --version`, or `rodent-harness version`, plus OS/architecture.
+      description: Output of `rodent version`, `rodentd --version`, `rodent-harness version`, or `rodent-agent --version`, plus OS/architecture.
       placeholder: "0.1.0-beta.1, Linux arm64"
     validations:
       required: true
@@ -23,8 +23,9 @@ body:
       options:
         - rodent CLI / emulator
         - rodentd gateway
-        - rodent-harness loop
-        - provider / demo mode
+        - rodent-agent (Rust terminal client)
+        - rodent-harness reference CLI / demo mode
+        - provider / OpenAI-compatible streaming
         - tool adapters (fs.*, cmd.run, http.fetch, synthetic)
         - experiments / fixture
         - docs / release packaging

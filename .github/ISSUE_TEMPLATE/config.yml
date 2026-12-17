@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Questions, ideas, and show-and-tell
     url: https://github.com/crqch/rodent/discussions
-    about: Ask questions, share experiments, or discuss the proposed UI layer.
+    about: Ask questions, share experiments, or discuss the Rust terminal client or harness ideas.
   - name: Report a security vulnerability privately
     url: https://github.com/crqch/rodent/security/advisories/new
     about: Please do not disclose exploitable issues in public issues. See SECURITY.md.

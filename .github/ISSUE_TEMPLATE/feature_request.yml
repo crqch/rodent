@@ -16,7 +16,7 @@ body:
         - Harness / policy gate
         - Tool adapters
         - Demo mode / onboarding
-        - UI layer / playground
+        - Terminal client (rodent-agent TUI)
         - External harness or MCP integration
         - Experiments / new scenarios
         - Docs / community / release

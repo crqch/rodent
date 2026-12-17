@@ -32,10 +32,11 @@ maintainers for a private channel without disclosing exploit details.
 
 These are the intended guarantees for this beta:
 
-- **Authorize before execute.** `rodent-harness` calls `rodentd
-  /v1/authorize` before any real tool adapter runs. A call is executed only
-  when the policy decision has `allowed: true`. Denied calls return a tool
-  result to the model and never reach the adapter.
+- **Authorize before execute.** Both `rodent-agent` (Rust terminal client) and
+  the reference Go `rodent-harness` call `rodentd /v1/authorize` before any real
+  tool adapter runs. A call is executed only when the policy decision has
+  `allowed: true`. Denied calls return a tool result to the model and never
+  reach the adapter.
 - **Source identity is pinned by the harness.** The model does not choose the
   source agent; the run config does. Tool calls are mapped to configured
   network services; the model cannot select an arbitrary destination service.
@@ -43,7 +44,8 @@ These are the intended guarantees for this beta:
   malformed, or `/v1/complete` fails, the harness stops the run rather than
   silently executing or ignoring the audit path. If completion fails after an
   adapter ran, the transcript records the executed `tool_result` (including
-  `completion_error`) before the run exits.
+  `completion_error`) before the run exits; completion calls use an independent
+  bounded timeout so a canceled run still audits executed adapters.
 - **Data-plane/admin separation.** The `rodentd` Unix socket exposes only
   `/v1/health`, `/v1/authorize`, and `/v1/complete`. It has no topology,
   firewall, WAN, or state-editing endpoints. Operator administration stays in
@@ -56,19 +58,16 @@ These are the intended guarantees for this beta:
   (`OPENCODE_API_KEY` by default), or `~/.config/rodent/opencode.key`. Key
   files with group/other permissions are rejected; key values are never
   logged or written to transcripts. The model never receives the key.
-- **Local harness workbench stays local and server-side.** `rodent-harness ui`
-  binds loopback only, exchanges a random printed token for an `HttpOnly`,
-  `SameSite=Strict` cookie, rejects cross-origin/cross-site requests, requires
-  `X-Rodent-Request: 1` on mutating requests, bounds strict JSON bodies, and
-  serves a strict self-only CSP. Config documents from the browser may set
-  agent/prompt/model, tools/adapters, limits, and a **relative** workspace
-  contained in `--workspace-root` (symlinks leaving the root are rejected).
-  They may not set `policy.socket`, `transcript_dir`, `system_prompt_file`, or
-  `model.api_key_file`; config files are slug-named `<id>.json` under
-  `--config-root`, and starter template IDs are reserved. API keys remain in
-  the Go process and are never returned to the browser; validation/health
-  expose only a boolean and non-secret source label. The browser cannot edit
-  firewall rules, links, or lab state.
+- **Terminal client is a local process, not a web control plane.**
+  `rodent-agent` is a full-screen TUI that reads keyboard/paste events and
+  renders to the terminal; it opens no listening socket and adds no admin
+  endpoints to `rodentd`. Model/tool/trace text is stripped of control
+  characters before rendering (paste input is sanitized too). Configs may name
+  local socket/transcript/key-file/workspace paths because they are launched
+  by the local operator with the same authority as the CLI; the Rust client is
+  live-model only and rejects `provider: "demo"`. The unreleased browser
+  workbench (`rodent-harness ui`) and its server/assets have been removed. See
+  [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
 
 ## Important limitations (not vulnerabilities)
 
@@ -96,16 +95,17 @@ These are the intended guarantees for this beta:
   app; paid/Go models are required for external harnesses.
 - **Windows is unsupported** in `0.1.x` (Unix sockets, `flock`, process
   groups). Use Linux, macOS, WSL, or the container.
-- **No hosted dashboard or MCP bridge.** The local workbench is a loopback
-  single-user tool, not a remote service, and it adds no admin endpoints to
-  `rodentd`. `rodentd` is not a model endpoint, and existing coding harnesses
+- **No hosted dashboard or MCP bridge.** The terminal client is a local
+  single-user TUI with no network listener; neither client adds admin endpoints
+  to `rodentd`. `rodentd` is not a model endpoint, and existing coding harnesses
   cannot be made policy-enforced by pointing them at it.
-- **The workbench shares your user's authority.** `fs.*` and `cmd.run`
-  adapters launched from the UI run as your OS user, just like the CLI, and
-  the local operator can edit model endpoints, tool allowlists, and workspaces
-  inside `--workspace-root` — the same authority as editing a config file. Do
-  not expose the loopback server to untrusted machines or users. See
-  [`docs/WORKBENCH.md`](docs/WORKBENCH.md).
+- **The terminal client shares your user's authority.** `fs.*` and `cmd.run`
+  adapters launched from `rodent-agent` run as your OS user, just like the CLI,
+  and the local operator can edit model endpoints, tool allowlists, key paths,
+  and workspaces by editing config flags/files — the same authority as the CLI.
+  Configured tool restrictions are policy guardrails, not a kernel sandbox; do
+  not treat a config from an untrusted source as safe to run. See
+  [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
 
 ## Adapter security notes
 
@@ -126,8 +126,11 @@ These are the intended guarantees for this beta:
 
 ## Dependency and release surface
 
-The project has no third-party Go module dependencies. Release archives and
-`SHA256SUMS` are produced by the tag-triggered GitHub Actions workflow. Verify
-downloads against `SHA256SUMS` before running.
+The Go module has no third-party dependencies. The Rust client uses crates.io
+dependencies pinned in `rust/Cargo.lock` (including tokio, hyper,
+reqwest with rustls, ratatui, crossterm, clap, and serde); build it from source
+with `make rust-build` or Cargo. Release archives and `SHA256SUMS` are produced
+by the tag-triggered GitHub Actions workflow and currently package the Go
+binaries and lab; verify downloads against `SHA256SUMS` before running.
 
 If you find a gap in these statements, please report it privately as above.

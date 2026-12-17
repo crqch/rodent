@@ -97,44 +97,40 @@ real model. Use live mode below to explore actual model behavior. You can
 author your own demo script in `model.demo_turns`; arguments must be JSON
 object strings, and a final content turn ends the run.
 
-## Local harness workbench
+## Terminal agent client (`rodent-agent`, Rust TUI)
 
-`rodent-harness ui` opens a local-only harness workbench on `127.0.0.1` backed
-by the same configs, transcripts, and `rodentd` daemon. The four scenarios
-below are loaded as read-only starter templates; duplicate one (or create a
-new config) to edit the agent, task, system prompt, model/provider, demo
-turns, tools/adapters, limits, and workspace, save it to `.rodent/configs/`,
-import/export JSON, and run it inline or saved.
+The interactive client is the Rust terminal UI in `rust/rodent-agent`. It is a
+full-screen TUI that talks directly to `rodentd` (authorize → adapter →
+complete) and to an OpenAI-compatible model endpoint, streaming responses and
+maintaining session conversation history. It is live-model only: there is no
+demo mode, scenario gallery, or browser workbench.
 
 ```sh
-make build
+make build && make rust-build     # Go reference binaries + bin/rodent-agent
 ./bin/rodent reset
 ./bin/rodentd &
-./bin/rodent-harness ui
-# open the printed http://127.0.0.1:<port>/?token=... URL in a browser
+./bin/rodent-agent --config experiments/configs/scout-research.json
 ```
 
-Demo mode replays the config's `model.demo_turns` with no API key or model
-cost; Live mode uses the config's OpenAI-compatible endpoint and the
-server-resolved key (`$api_key_env` or `~/.config/rodent/opencode.key`).
-The timeline shows model turn → tool call → policy decision with
-code/flow/rule and trace layers (expandable rule evaluations) → adapter result
-(or "blocked before adapter") → final answer. The Network and Reach tabs read
-`.rodent/state.json` without mutating it; Run log reopens earlier runs from
-`.rodent/runs/*.jsonl`.
+The config's `task` is prefilled in the prompt box; press **Enter** to send it.
+`/help` lists keys and commands (`/new`, `/model`, `/tools`, `/status`,
+`/transcript`, `/quit`); **Tab** opens the tool detail/trace panel and **Esc**
+cancels the active run (or closes the panel). Try the WAN guardrail from the
+TUI: submit `oncall-wan` while `incident-bridge` is down to watch
+`message_synth` get `LINK_DOWN`, then run `./bin/rodent wan up incident-bridge`
+in another terminal and submit again to see it delivered via `atlas-meridian` /
+`research-in-02`. Policy and WAN edits stay in the operator CLI.
 
-Try the WAN guardrail: duplicate **On-call · The dark WAN**, run the draft and
-watch `message_synth` get `LINK_DOWN`; then run
-`./bin/rodent wan up incident-bridge` in a terminal and run again to see it
-delivered via `atlas-meridian` / `research-in-02`. Policy and WAN edits stay in
-the operator CLI; starter templates stay read-only. Saved configs are strict
-harness configs, so `./bin/rodent-harness validate --config
-.rodent/configs/<id>.json` and `run --config ...` work from the CLI too. See
-[`../docs/WORKBENCH.md`](../docs/WORKBENCH.md) for config rules, flags, API
-shape, and security notes.
-
-Build the workbench server as part of `make build`; the frontend assets and
-fonts are embedded in `rodent-harness` (no Node or CDN needed).
+Key resolution matches the Go harness: `--api-key-file` /
+`model.api_key_file` (mode 0600), then `$<model.api_key_env>` (default
+`$OPENCODE_API_KEY`), then `~/.config/rodent/opencode.key` (mode 0600). Every
+call writes a per-run JSONL transcript under `.rodent/runs/`. Strict harness
+configs remain compatible; `model.provider: "demo"` is rejected by the
+live-only Rust client and `demo_turns` is accepted/validated for compatibility
+but never replayed, while the Go reference CLI (`rodent-harness run --demo`)
+still supports scripted demos. See
+[`../docs/RUST_AGENT.md`](../docs/RUST_AGENT.md) for flags, TUI keys, config
+rules, adapter security notes, and Rust tests.
 
 ## Live run with OpenCode Go
 

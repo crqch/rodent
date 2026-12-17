@@ -6,13 +6,14 @@
 
 **A userspace network emulator for agent workflows.** Agents are hosts on VLANs, tools are services, and every request is a packet that has to earn its way through egress filters, 802.1Q switch ports, edge routers, WAN peerings, and destination ingress filters. Default deny.
 
-`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small Go binaries, a state file, a CLI, and a packet-forwarding core), not a hosted web control plane. A local-only loopback harness workbench (`rodent-harness ui`) ships on `master` for configuring and running harness configs and watching the causal chain; see [docs/WORKBENCH.md](docs/WORKBENCH.md).
+`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small binaries, a state file, a CLI, and a packet-forwarding core), not a hosted web control plane. The interactive client is the terminal-native Rust TUI **`rodent-agent`** (`ratatui` + `crossterm`): it owns the live conversation loop, streams model output, and drives the same `rodentd` policy gate and tool adapters; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). The Go `rodent-harness run`/`validate` CLI remains as a reference harness with a scripted zero-key demo mode.
 
-The repository contains three cooperating binaries:
+The repository contains four cooperating binaries:
 
 - **`rodent`** — the emulator and operator CLI: topology, trace, firewall, WAN, DNS, conntrack, reachability, monitor.
 - **`rodentd`** — a Unix-socket data-plane gateway. Harnesses can submit `authorize`/`complete` requests; admin operations stay in the operator CLI.
-- **`rodent-harness`** — an LLM agent loop (OpenCode Go / OpenAI-compatible Chat Completions by default) that turns model tool calls into network requests and executes real tool adapters only after `rodentd` allows the flow. Also serves the local harness workbench UI (`rodent-harness ui`).
+- **`rodent-agent`** — the terminal-native Rust agent client: full-screen streaming TUI, OpenAI-compatible live model runs, `rodentd` policy client, real tool adapters, budgets, cancellation, and JSONL transcripts.
+- **`rodent-harness`** — Go reference agent loop (OpenCode Go / OpenAI-compatible Chat Completions by default) with the same authorize-before-execute gating, transcript shape, adapters, and scripted `--demo` mode.
 
 ```
 $ rodent trace scout web.search --data "rust async runtimes"
@@ -34,7 +35,7 @@ DELIVERED  fl-000001  ttl 64 · 8 packets · 19 B → 72 B
 
 ## Quick start
 
-Requirements: **Go 1.24+** on a Unix-like OS (the state file lock uses `flock`). There are no third-party dependencies.
+Requirements: **Go 1.24+** on a Unix-like OS (the state file lock uses `flock`) for the Go binaries and reference CLI; the Rust terminal client additionally needs a stable Rust toolchain (Unix-like OS; pinned in `rust/rust-toolchain.toml`). The Go module has no third-party dependencies; Rust crates are pinned in `rust/Cargo.lock`.
 
 ```sh
 # install binaries into $(go env GOPATH)/bin
@@ -51,7 +52,7 @@ make build                 # builds bin/rodent, bin/rodentd, bin/rodent-harness
 
 Or run without building: `go run ./cmd/rodent map`.
 
-### Zero-key demo (no API key, no model cost)
+### Go reference CLI zero-key demo (no API key, no model cost)
 
 Every experiment config includes scripted `demo_turns`. `--demo` replays those turns through the **same** `rodentd` policy, transcripts, budgets, and tool adapters—no provider account or key is needed:
 
@@ -68,20 +69,31 @@ Every experiment config includes scripted `demo_turns`. `--demo` replays those t
 
 `--demo` uses the built-in scripted provider (`model.provider: "demo"`, model label `demo-scripted`, synthetic 120 tokens per turn, `$0.0000` allowance) and never contacts a model API. The Builder demo runs real workspace tools and `go test`; the Reviewer demo proves a real `fs.write` adapter is blocked with `EGRESS_DENY` by `build-eg-10` and never executes. See [`experiments/README.md`](experiments/README.md) for expected outcomes and transcripts. Running the Builder/Reviewer demos requires `go` on `PATH` for the `go test` adapter (`cmd.run`).
 
-### Local harness workbench (`rodent-harness ui`)
+### Terminal agent client (`rodent-agent`, Rust TUI)
 
-`rodent-harness ui` serves a local-only, single-user harness workbench on `127.0.0.1` with a printed session link. It drives the same harness loop and `rodentd` policy, and turns the four experiment configs into read-only starter templates. Duplicate a template (or start a new config) to edit the agent, task, inline system prompt, model/provider, demo turns, tools/adapters, limits, and relative workspace, then save it to `.rodent/configs/<id>.json` (a strict CLI-runnable harness config), import/export JSON, and run the draft inline or the saved config in Demo or Live mode. The editor also includes the live causal timeline (model turn → tool call → policy decision/rule/trace → adapter result → final answer), run history from `.rodent/runs/*.jsonl`, and read-only Network and Reachability tabs:
+`rodent-agent` is a full-screen alternate-screen terminal TUI (not a browser dashboard or demo gallery). It is **live-model only**: each prompt calls the configured OpenAI-compatible Chat Completions endpoint (streaming SSE when available), streams text into the conversation, and routes every tool call through `rodentd` before any adapter can execute. Rust owns the agent loop, policy client, adapters, budgets, cancellation, session messages, and per-run JSONL transcripts directly.
 
 ```sh
+make rust-build          # cargo build --release -p rodent-agent; installs bin/rodent-agent
+# or: cargo run --manifest-path rust/Cargo.toml -p rodent-agent -- --config experiments/configs/scout-research.json
+
 ./bin/rodent reset
-./bin/rodentd &
-./bin/rodent-harness ui
-# open the printed http://127.0.0.1:<port>/?token=... URL
+./bin/rodentd &          # Unix socket .rodent/rodentd.sock
+./bin/rodent-agent --config experiments/configs/scout-research.json
 ```
 
-Defaults: config library `.rodent/configs` (`--config-root`), starter templates from `experiments/scenarios.json` (`--scenario-root`), and allowed config workspaces relative to the current directory (`--workspace-root`). Run it from the repository (or extracted release archive) root so the fixture workspace resolves. API keys stay server-side (env var or `~/.config/rodent/opencode.key`); key-file/system-prompt-file paths and arbitrary config/socket paths are not accepted from the browser, and the UI adds no admin endpoints to `rodentd`. To change WAN or firewall state, use the CLI (for example `rodent wan up incident-bridge`) and rerun an On-call config in the UI. See [docs/WORKBENCH.md](docs/WORKBENCH.md) for config rules, flags, API shape, and the security model.
+The config's `task` (or `--task`/`--task-file`) is prefilled in the prompt box; press **Enter** to run it, edit it first, or type your own prompt. `/help` shows keys and commands. Highlights:
 
-Prebuilt archives and checksums are on the [GitHub Releases](https://github.com/crqch/rodent/releases) page; verify with `SHA256SUMS`. A container with the Go toolchain and demo scenarios is also included:
+- Streaming assistant turns with latency/token/allowance metadata; tool calls show `ALLOW`/`DENY [CODE]`/`INPUT REJECTED` status, verdict/code/flow/rule, trace layers, and adapter execution status/output preview.
+- **Tab** / **Shift+Tab** cycles tool calls and opens the tool detail panel with pretty-printed arguments, policy trace and rule evaluations, completion status, bytes/timing, errors, and capped output. **Esc** cancels an active run (or closes the panel when idle).
+- `/new` starts a fresh session (new session ID and ephemeral workspace copy); `/model`, `/tools`, `/status`, `/transcript`, `/quit`, and prompt history/editing are built in. **Ctrl+C** cancels an active run or quits when idle.
+- Live key resolution matches the harness: `--api-key-file`/`model.api_key_file` (mode 0600, no env fallback), then `$<api_key_env>` (default `$OPENCODE_API_KEY`), then `~/.config/rodent/opencode.key` (mode 0600). Strict config parsing rejects unknown fields and `provider: "demo"`; `demo_turns` is accepted/validated for compatibility but never replayed.
+- Workspace adapters (`fs.*`, `cmd.run`) keep the same confinement, allowlists, sanitized environment, timeouts, process-group cleanup, and caps; `http.fetch` keeps host allowlists, public-IP-only SSRF/DNS-rebinding guards, redirect revalidation, and output caps. `cmd.run`/`fs.*` still run as your OS user, not in a kernel sandbox.
+- If `rodentd` is offline at launch, the header shows `offline` with a warning notice; tool calls fail closed until the daemon is running.
+
+The unreleased browser workbench (`rodent-harness ui`) and its server/assets were removed in favor of this terminal client. See [docs/RUST_AGENT.md](docs/RUST_AGENT.md) for the complete key/command reference, config rules, policy/transcript semantics, adapter security notes, and test instructions.
+
+Prebuilt archives and checksums are on the [GitHub Releases](https://github.com/crqch/rodent/releases) page; verify with `SHA256SUMS`. A container with the Go toolchain, the Rust terminal client, and demo scenarios is also included:
 
 ```sh
 docker build -t rodent:beta .
@@ -90,6 +102,7 @@ docker run --rm -it rodent:beta
 #   ./rodent reset
 #   ./rodentd &
 #   ./rodent-harness run --demo --config experiments/configs/scout-research.json
+#   ./rodent-agent --config experiments/configs/scout-research.json   # live key required
 ```
 
 A Dev Container config lives in `.devcontainer/`.
@@ -519,11 +532,11 @@ Ready-made scenarios and the offline end-to-end test flow are in [`experiments/R
 
 ## Beta release, community, and next steps
 
-- **Release artifacts**: tag-driven archives (`rodent` + `rodentd` + `rodent-harness` + experiments + docs) for Linux/macOS amd64/arm64 and a `SHA256SUMS` file. Build them locally with `make dist` (or `./scripts/build-release.sh 0.1.0-beta.1 dist`); version strings are injected from the release tag via ldflags. Windows is not supported in this beta (Unix sockets/flock); use Linux, macOS, WSL, or the container.
-- **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; `.devcontainer/devcontainer.json` opens the repo in a Go dev container and runs `make build`.
+- **Release artifacts**: tag-driven archives (`rodent` + `rodentd` + `rodent-harness` + experiments + docs) for Linux/macOS amd64/arm64 and a `SHA256SUMS` file. Build them locally with `make dist` (or `./scripts/build-release.sh 0.1.0-beta.1 dist`); version strings are injected from the release tag via ldflags. Build the Rust terminal client from source with `make rust-build` or Cargo (`rust/Cargo.lock` pins dependencies). Windows is not supported in this beta (Unix sockets/flock); use Linux, macOS, WSL, or the container.
+- **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; the image includes the Go reference binaries, the Rust `rodent-agent`, and the demo lab. `.devcontainer/devcontainer.json` opens the repo with Go and Rust features and runs `make build && make rust-build`.
 - **Security and beta caveats**: [SECURITY.md](SECURITY.md) covers the threat model, private vulnerability reporting, adapter boundaries, and the fact that this is not a sandbox. The workspace adapters and `cmd.run` run as your OS user.
 - **Contributing and community**: [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), GitHub issue templates, and GitHub Discussions. Report bugs via issues; report exploitable security issues privately; use Discussions for experiments, UI ideas, and questions.
-- **Local harness workbench (`rodent-harness ui`)**: added after `v0.1.0-beta.1` on `master`; see [docs/WORKBENCH.md](docs/WORKBENCH.md). It provides a managed config library, read-only starter templates, full config editing, JSON import/export, and inline demo/live runs. It is loopback-only and read-only for network policy (operator CLI remains the authority). The original design research, integration options (existing UIs/harnesses, run API, MCP bridge), and effort estimates remain in [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md).
+- **Terminal client (`rodent-agent`)**: terminal-native Rust TUI added after `v0.1.0-beta.1` on `master`; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). It replaces the earlier unreleased browser workbench with a live-model-only full-screen client: strict harness configs, direct `rodentd` authorize/complete, streaming Chat Completions, the same tool adapters and security guardrails, session conversations, per-run JSONL transcripts, and a ratatui tool-detail/trace inspector. Full key bindings, CLI flags, config rules, and verification steps are in that guide.
 - **No MCP bridge or generic any-harness adapter yet.** `rodentd` is a data-plane policy API, not a model endpoint; existing coding-agent harnesses cannot simply point at it. Custom harnesses in other languages can implement `/v1/authorize` + `/v1/complete` over the Unix socket.
 - **Known limits**: synthetic/scripted demo is not a real model; TCP after the validated SYN is modeled logically; no NAT, IPv6 forwarding, IP fragmentation, DNS negative caching, multi-hop WAN transit, or tamper-evident state. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 

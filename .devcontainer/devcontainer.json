@@ -1,7 +1,10 @@
 {
   "name": "rodent beta",
   "image": "mcr.microsoft.com/devcontainers/go:1-1.24-bookworm",
-  "postCreateCommand": "make build",
+  "postCreateCommand": "make build && make rust-build",
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": {}
+  },
   "customizations": {
     "vscode": {
       "extensions": ["golang.go"]

@@ -3,6 +3,7 @@
 /rodent-harness
 /bin/
 /dist/
+/rust/target/
 /rodent.net
 /.rodent/
 *.test
