@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"rodent/internal/engine"
-	"rodent/internal/manifest"
-	"rodent/lab"
+	"github.com/crqch/rodent/internal/engine"
+	"github.com/crqch/rodent/internal/manifest"
+	"github.com/crqch/rodent/lab"
 )
 
 func newTestEngine(t *testing.T) (*engine.Engine, *time.Time) {

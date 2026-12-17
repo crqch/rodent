@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"rodent/internal/manifest"
-	"rodent/lab"
+	"github.com/crqch/rodent/internal/manifest"
+	"github.com/crqch/rodent/lab"
 )
 
 func TestParseDefaultLab(t *testing.T) {

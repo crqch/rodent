@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/model"
 )
 
 // PacketKey is the five-tuple (minus source address semantics) a firewall sees.

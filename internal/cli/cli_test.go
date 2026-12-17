@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"rodent/internal/cli"
-	"rodent/lab"
+	"github.com/crqch/rodent/internal/cli"
+	"github.com/crqch/rodent/lab"
 )
 
 func fixedNow() time.Time {

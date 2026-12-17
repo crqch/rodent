@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"rodent/internal/model"
-	"rodent/internal/netstack"
+	"github.com/crqch/rodent/internal/model"
+	"github.com/crqch/rodent/internal/netstack"
 )
 
 const (

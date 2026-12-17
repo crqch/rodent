@@ -9,10 +9,10 @@ import (
 	"syscall"
 	"time"
 
-	"rodent/internal/engine"
-	"rodent/internal/manifest"
-	"rodent/internal/model"
-	"rodent/lab"
+	"github.com/crqch/rodent/internal/engine"
+	"github.com/crqch/rodent/internal/manifest"
+	"github.com/crqch/rodent/internal/model"
+	"github.com/crqch/rodent/lab"
 )
 
 const defaultStatePath = ".rodent/state.json"

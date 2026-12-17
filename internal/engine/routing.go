@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/model"
 )
 
 // Route is one RIB entry. Connected routes are the site's own VLANs; peer

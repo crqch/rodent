@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/model"
 )
 
 // DNSAnswer is the structured result of an emulated resolver lookup.

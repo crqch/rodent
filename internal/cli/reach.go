@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rodent/internal/engine"
+	"github.com/crqch/rodent/internal/engine"
 )
 
 type reachTarget struct {

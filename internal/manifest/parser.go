@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/model"
 )
 
 // Parse reads a manifest, assigns deterministic rule IDs, and validates the

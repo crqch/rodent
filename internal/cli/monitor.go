@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"rodent/internal/engine"
+	"github.com/crqch/rodent/internal/engine"
 )
 
 type fileSig struct {

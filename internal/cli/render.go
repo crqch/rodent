@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"rodent/internal/engine"
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/engine"
+	"github.com/crqch/rodent/internal/model"
 )
 
 // renderMap prints the topology as a tree followed by WAN peerings.

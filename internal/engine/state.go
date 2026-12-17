@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"rodent/internal/model"
+	"github.com/crqch/rodent/internal/model"
 )
 
 const (

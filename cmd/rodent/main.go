@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"rodent/internal/cli"
+	"github.com/crqch/rodent/internal/cli"
 )
 
 func main() {

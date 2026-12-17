@@ -29,6 +29,10 @@ DELIVERED  fl-000001  ttl 64 · 8 packets · 19 B → 72 B
 Requirements: **Go 1.24+** on a Unix-like OS (the state file lock uses `flock`). There are no third-party dependencies.
 
 ```sh
+# install into $(go env GOPATH)/bin
+go install github.com/crqch/rodent/cmd/rodent@latest
+
+# or build from a checkout:
 make build                 # builds bin/rodent
 ./bin/rodent map           # first run auto-initializes .rodent/state.json
 ./bin/rodent trace scout web.search --data "rust async runtimes"
