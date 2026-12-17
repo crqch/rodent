@@ -1,12 +1,17 @@
 GO ?= go
 BIN_DIR ?= bin
+VERSION ?= 0.1.0-beta.1
 
-.PHONY: build test vet fmt check install clean
+CLI_LDFLAGS := -s -w -X github.com/crqch/rodent/internal/cli.Version=$(VERSION)
+DAEMON_LDFLAGS := -s -w -X github.com/crqch/rodent/internal/daemon.Version=$(VERSION)
+HARNESS_LDFLAGS := -s -w -X main.version=$(VERSION)
+
+.PHONY: build test vet fmt check install dist clean
 
 build:
-	$(GO) build -o $(BIN_DIR)/rodent ./cmd/rodent
-	$(GO) build -o $(BIN_DIR)/rodentd ./cmd/rodentd
-	$(GO) build -o $(BIN_DIR)/rodent-harness ./cmd/rodent-harness
+	$(GO) build -trimpath -ldflags "$(CLI_LDFLAGS)" -o $(BIN_DIR)/rodent ./cmd/rodent
+	$(GO) build -trimpath -ldflags "$(DAEMON_LDFLAGS)" -o $(BIN_DIR)/rodentd ./cmd/rodentd
+	$(GO) build -trimpath -ldflags "$(HARNESS_LDFLAGS)" -o $(BIN_DIR)/rodent-harness ./cmd/rodent-harness
 
 test:
 	$(GO) test ./...
@@ -20,7 +25,10 @@ fmt:
 check: vet test
 
 install:
-	$(GO) install ./cmd/rodent ./cmd/rodentd ./cmd/rodent-harness
+	$(GO) install -trimpath ./cmd/rodent ./cmd/rodentd ./cmd/rodent-harness
+
+dist:
+	./scripts/build-release.sh "$(VERSION)" dist
 
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) dist

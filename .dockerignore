@@ -1,0 +1,14 @@
+.git
+.github
+bin
+dist
+.rodent
+.rodent/
+rodent
+rodentd
+rodent-harness
+rodent.net
+*.test
+coverage.out
+experiments/runs
+experiments/workspaces

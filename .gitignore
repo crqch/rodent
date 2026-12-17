@@ -2,6 +2,7 @@
 /rodentd
 /rodent-harness
 /bin/
+/dist/
 /rodent.net
 /.rodent/
 *.test

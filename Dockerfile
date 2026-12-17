@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# Experimental beta image. The final image keeps the Go toolchain so the
+# builder/reviewer demo scenarios (cmd.run "go test ./...") work offline
+# without an API key.
+
+FROM golang:1.24-bookworm AS build
+
+WORKDIR /src
+COPY . .
+
+ARG VERSION=0.1.0-beta.1
+
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/crqch/rodent/internal/cli.Version=${VERSION}" \
+      -o /out/rodent ./cmd/rodent \
+ && CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/crqch/rodent/internal/daemon.Version=${VERSION}" \
+      -o /out/rodentd ./cmd/rodentd \
+ && CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X main.version=${VERSION}" \
+      -o /out/rodent-harness ./cmd/rodent-harness
+
+FROM golang:1.24-bookworm
+
+RUN useradd --create-home --shell /bin/bash rodent
+COPY --from=build /out/rodent /out/rodentd /out/rodent-harness /usr/local/bin/
+COPY --chown=rodent:rodent LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md /home/rodent/lab/
+COPY --chown=rodent:rodent docs /home/rodent/lab/docs
+COPY --chown=rodent:rodent experiments /home/rodent/lab/experiments
+
+USER rodent
+WORKDIR /home/rodent/lab
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+CMD ["bash"]

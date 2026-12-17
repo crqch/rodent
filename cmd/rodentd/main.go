@@ -17,7 +17,7 @@ import (
 
 const defaultStatePath = ".rodent/state.json"
 
-const usageText = `rodentd ` + daemon.Version + ` — local data-plane gateway for agent harnesses
+var usageText = `rodentd ` + daemon.Version + ` — local data-plane gateway for agent harnesses
 
 USAGE
   rodentd [--socket <path>] [--state <path>]

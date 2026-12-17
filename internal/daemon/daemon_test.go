@@ -177,8 +177,8 @@ func TestHealth(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("decode health response %q: %v", raw, err)
 	}
-	if got.Status != "ok" || got.Version != "0.1.0" {
-		t.Fatalf("health = %+v, want status ok version 0.1.0", got)
+	if got.Status != "ok" || got.Version != daemon.Version {
+		t.Fatalf("health = %+v, want status ok version %s", got, daemon.Version)
 	}
 
 	status, hdr, raw := request(t, ts, http.MethodPost, "/v1/health", "")

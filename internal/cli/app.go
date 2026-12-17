@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-const Version = "0.1.0"
+// Version is the operator CLI version; release builds override it with -ldflags.
+var Version = "0.1.0-beta.1"
 
 // App carries process-wide options into command handlers.
 type App struct {
@@ -167,7 +168,7 @@ func Run(args []string, out, errOut io.Writer, now func() time.Time) int {
 	return 1
 }
 
-const rootHelp = `rodent ` + Version + ` — a userspace network emulator for agent workflows
+var rootHelp = `rodent ` + Version + ` — a userspace network emulator for agent workflows
 
 Every agent is a host on a VLAN, every tool is a TCP/UDP service, and every
 request is a packet routed through L2 switches, TTL-decrementing edge routers,

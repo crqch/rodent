@@ -23,10 +23,10 @@ import (
 	"github.com/crqch/rodent/internal/policy"
 )
 
-const (
-	// Version is the rodentd release version.
-	Version = "0.1.0"
+// Version is the rodentd release version; release builds override it with -ldflags.
+var Version = "0.1.0-beta.1"
 
+const (
 	socketDialTimeout = 300 * time.Millisecond
 	shutdownTimeout   = 5 * time.Second
 )
