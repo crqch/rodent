@@ -382,7 +382,7 @@ The model-facing UX stays normal function calling: the harness sends tool schema
 - Provider: OpenAI-compatible Chat Completions
 - Base URL: `https://opencode.ai/inference/go/openai/v1` (OpenCode Go)
 - Model: `deepseek-v4.1-flash`
-- API key: read from `OPENCODE_API_KEY` (never stored in config); create a Models-only Console API key
+- API key: resolved in order from `model.api_key_file` / `--api-key-file` (must be mode 0600, supports `~`), then `$OPENCODE_API_KEY`, then the fallback `~/.config/rodent/opencode.key` (mode 0600); the key value is never stored in config or transcripts. Create a Models-only Console API key
 - Headers: `User-Agent: rodent-harness/0.1`, `x-opencode-session: ses_<stable per-run id>` for Go routing/prompt caching
 
 `--model`, `--base-url`, and `--api-key-env` (or the config) switch to another OpenAI-compatible endpoint or model. OpenCode Go's free-tier chat models are only usable inside the OpenCode app; paid/Go models work through this API. Usage limits, `usage.opencode.allowance`, and retries (`429`/`5xx` with `Retry-After`) are handled by the provider client.
@@ -423,13 +423,18 @@ Example config excerpt:
 }
 ```
 
-Configs are strict JSON (unknown fields rejected). `policy.max_payload_bytes` defaults to and is capped at 1 MiB, leaving room for JSON escaping and the request envelope within `rodentd`'s 8 MiB body limit. `model.max_retries` defaults to 2 and can be set to 0 explicitly. `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
+Configs are strict JSON (unknown fields rejected). Secrets never go in config values: use `model.api_key_file` (a path, mode 0600, `~` supported), `--api-key-file`, `$OPENCODE_API_KEY`, or the fallback `~/.config/rodent/opencode.key`. Key files with group/other permissions are rejected. `policy.max_payload_bytes` defaults to and is capped at 1 MiB, leaving room for JSON escaping and the request envelope within `rodentd`'s 8 MiB body limit. `model.max_retries` defaults to 2 and can be set to 0 explicitly. `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
 
 #### Live run
 
 ```sh
 make build
-export OPENCODE_API_KEY=oc_sk_...
+# Store a Models-only Console key with no group/other access:
+install -d -m 700 ~/.config/rodent
+install -m 600 /dev/null ~/.config/rodent/opencode.key
+read -rsp 'OpenCode API key: ' k; echo; printf '%s\n' "$k" > ~/.config/rodent/opencode.key; unset k
+# (or: export OPENCODE_API_KEY=oc_sk_...)
+
 ./bin/rodent reset
 ./bin/rodentd &       # Unix socket .rodent/rodentd.sock
 ./bin/rodent-harness validate --config experiments/configs/scout-research.json

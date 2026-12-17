@@ -58,12 +58,23 @@ transcripts. They cover:
 ## Live run with OpenCode Go
 
 Requirements: Go 1.24+ and an OpenCode Console API key (`oc_sk_...`) from a
-workspace with an active Go subscription. Put it in `OPENCODE_API_KEY`; never
-put keys in a config file.
+workspace with an active Go subscription. The harness resolves the key from:
+`model.api_key_file` / `--api-key-file` (must be mode 0600, `~` supported),
+then `$OPENCODE_API_KEY`, then `~/.config/rodent/opencode.key` (mode 0600).
+Key files readable by group/others are rejected; never put keys in config
+values.
 
 ```sh
 make build
-export OPENCODE_API_KEY=oc_sk_...
+
+# Option A: private key file (recommended; no env export needed)
+install -d -m 700 ~/.config/rodent
+install -m 600 /dev/null ~/.config/rodent/opencode.key
+read -rsp 'OpenCode API key: ' k; echo; printf '%s\n' "$k" > ~/.config/rodent/opencode.key; unset k
+
+# Option B: environment variable instead of the file
+# export OPENCODE_API_KEY=oc_sk_...
+
 unset RODENT_STATE RODENT_SOCKET 2>/dev/null || true
 ./bin/rodent reset                  # fresh default lab in .rodent/state.json
 ./bin/rodentd &                     # Unix socket .rodent/rodentd.sock
@@ -81,7 +92,7 @@ Every run uses:
 - model `deepseek-v4.1-flash` unless overridden (`--model`, `--base-url`, config)
 - `User-Agent: rodent-harness/0.1`
 - `x-opencode-session: ses_<stable id per run>`
-- `OPENCODE_API_KEY` from the environment
+- API key from `model.api_key_file` / `--api-key-file`, `$OPENCODE_API_KEY`, or `~/.config/rodent/opencode.key`
 
 Stop `rodentd` with Ctrl-C or `kill %1` when finished.
 
