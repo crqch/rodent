@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#13241d">
-  <meta name="description" content="A local packet lab bench for rodent: watch a model ask, policy decide, and an adapter run.">
-  <title>rodent playground</title>
+  <meta name="description" content="A local harness workbench for rodent: configure an agent, route every tool call, and watch policy decide.">
+  <title>rodent harness workbench</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
@@ -82,12 +82,17 @@
     <symbol id="i-wan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="17.5" r="2.4"/><circle cx="19" cy="17.5" r="2.4"/><path d="M5 15C5 8.5 8 5 12 5s7 3.5 7 10"/><path d="m9 8.5 3-3 3 3"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5 4 9l4 4"/><path d="M4 9h10a5 5 0 0 1 0 10h-3"/></symbol>
     <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4.5 12 2.5-6h4.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/></symbol>
   </svg>
 
-  <a class="skip-link" href="#bench-main">Skip to bench</a>
+  <a class="skip-link" href="#bench-main">Skip to workbench</a>
 
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Playground controls">
+    <aside class="sidebar" aria-label="Harness workbench controls">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 48 48" width="42" height="42" focusable="false">
@@ -101,35 +106,38 @@
         <div class="brand-copy">
           <div class="brand-row">
             <span class="brand-name">rodent</span>
-            <span class="brand-tag">PLAYGROUND</span>
+            <span class="brand-tag">HARNESS</span>
           </div>
-          <span class="brand-sub">local packet lab bench</span>
+          <span class="brand-sub">local agent workbench</span>
         </div>
       </div>
-      <p class="brand-tagline">Watch a model ask, policy decide, and an adapter run.</p>
+      <p class="brand-tagline">Configure an agent. Route every tool call. Watch it run.</p>
 
-      <nav class="scenario-nav" aria-label="Scenarios">
+      <nav class="config-nav" aria-label="Config library">
         <div class="side-label">
-          <span>Scenarios</span>
-          <span id="scenario-count" class="side-count"></span>
+          <span>Library</span>
+          <span id="library-count" class="side-count"></span>
         </div>
-        <div id="scenario-list" class="scenario-list"></div>
+        <div class="config-actions">
+          <button id="new-config" class="side-action-btn" type="button">
+            <span class="icon-slot" data-icon="plus" aria-hidden="true"></span><span>New config</span>
+          </button>
+          <button id="import-config-btn" class="side-action-btn" type="button">
+            <span class="icon-slot" data-icon="upload" aria-hidden="true"></span><span>Import JSON</span>
+          </button>
+          <input id="import-file" type="file" accept="application/json,.json" hidden>
+        </div>
+        <div id="library-list" class="scenario-list"></div>
+        <p id="library-warnings" class="side-placeholder is-error" hidden></p>
       </nav>
 
-      <section class="provider-box" aria-labelledby="provider-heading">
+      <nav class="scenario-nav template-nav" aria-label="Starter templates">
         <div class="side-label">
-          <span id="provider-heading">Provider</span>
+          <span>Templates</span>
+          <span id="template-count" class="side-count"></span>
         </div>
-        <div class="segmented" role="group" aria-label="Provider mode">
-          <button id="mode-demo" class="seg-btn" type="button" aria-pressed="true">
-            <span class="icon-slot" data-icon="flask" aria-hidden="true"></span><span>Demo</span>
-          </button>
-          <button id="mode-live" class="seg-btn" type="button" aria-pressed="false">
-            <span class="icon-slot" data-icon="key" aria-hidden="true"></span><span>Live</span>
-          </button>
-        </div>
-        <div id="provider-note" class="side-note" aria-live="polite"></div>
-      </section>
+        <div id="template-list" class="scenario-list"></div>
+      </nav>
 
       <div class="sidebar-grow"></div>
 
@@ -163,11 +171,11 @@
           <span class="topbar-mark icon-slot" data-icon="route" aria-hidden="true"></span>
           <div class="topbar-copy">
             <div class="topbar-title-row">
-              <span id="run-state-title" class="topbar-title">Opening bench</span>
+              <span id="run-state-title" class="topbar-title">Opening workbench</span>
               <span id="run-state-stamp" class="topbar-stamp"></span>
               <span id="run-mode-tag" class="mode-tag" hidden></span>
             </div>
-            <div id="run-state-sub" class="topbar-sub">Loading health and scenarios…</div>
+            <div id="run-state-sub" class="topbar-sub">Loading health and configs…</div>
           </div>
         </div>
         <div class="topbar-right">
@@ -188,79 +196,251 @@
         <div class="auth-copy">
           <h1>Session not authorized</h1>
           <p class="auth-lead">Open the link printed by <code>rodent-harness ui</code> again to start a session.</p>
-          <p class="auth-hint">The link sets a browser session cookie. Opening the playground root without it won't sign you in.</p>
+          <p class="auth-hint">The link sets a browser session cookie. Opening the workbench root without it won't sign you in.</p>
         </div>
       </section>
 
       <div id="bench-content" class="bench-content">
-        <section id="brief-card" class="panel brief-card" aria-labelledby="scenario-title">
-          <div id="brief-loading" class="brief-state" role="status">
+        <section id="editor-card" class="panel editor-card" aria-labelledby="config-title">
+          <div id="editor-loading" class="brief-state" role="status">
             <span class="spinner" aria-hidden="true"></span>
-            <div><p class="state-title">Reading scenarios</p><p class="state-text">Loading the scenario registry…</p></div>
+            <div><p class="state-title">Loading workbench</p><p class="state-text">Reading configs and templates…</p></div>
           </div>
-          <div id="brief-empty" class="brief-state" hidden></div>
-          <div id="brief-body" hidden>
-            <div class="brief-head">
-              <div class="brief-heading">
-                <h1 id="scenario-title" class="scenario-title"></h1>
-                <p id="scenario-blurb" class="scenario-blurb"></p>
+          <div id="editor-empty" class="brief-state" hidden></div>
+          <div id="editor-body" hidden>
+            <div class="editor-head">
+              <div class="editor-heading">
+                <div class="editor-tag-row">
+                  <span id="config-source-tag" class="source-tag">TEMPLATE</span>
+                  <span id="config-dirty-tag" class="dirty-tag" hidden>Unsaved changes</span>
+                </div>
+                <h1 id="config-title" class="scenario-title"></h1>
+                <p id="config-subtitle" class="scenario-blurb"></p>
               </div>
-              <div id="scenario-meta" class="meta-chips" aria-label="Scenario details"></div>
+              <div id="editor-actions" class="editor-actions" role="group" aria-label="Config actions">
+                <button id="save-config" class="mini-btn mini-btn-strong" type="button">
+                  <span class="icon-slot" data-icon="save" aria-hidden="true"></span><span>Save</span>
+                </button>
+                <button id="revert-config" class="mini-btn" type="button">
+                  <span class="icon-slot" data-icon="undo" aria-hidden="true"></span><span>Revert</span>
+                </button>
+                <button id="duplicate-config" class="mini-btn" type="button">
+                  <span class="icon-slot" data-icon="copy" aria-hidden="true"></span><span>Duplicate</span>
+                </button>
+                <button id="export-config" class="mini-btn" type="button">
+                  <span class="icon-slot" data-icon="download" aria-hidden="true"></span><span>Export JSON</span>
+                </button>
+                <button id="delete-config" class="mini-btn mini-btn-danger" type="button">
+                  <span class="icon-slot" data-icon="trash" aria-hidden="true"></span><span>Delete</span>
+                </button>
+              </div>
             </div>
 
-            <div id="lesson-strip" class="lesson-strip">
-              <span class="lesson-icon icon-slot" data-icon="reach" aria-hidden="true"></span>
-              <div class="lesson-copy">
-                <span class="lesson-label">Lesson</span>
-                <p id="scenario-lesson"></p>
+            <div id="delete-confirm" class="inline-alert inline-alert-danger delete-confirm" role="alert" hidden>
+              <span class="icon-slot" data-icon="alert" aria-hidden="true"></span>
+              <div class="inline-alert-body">
+                <strong>Delete this config?</strong>
+                <span id="delete-confirm-text"></span>
+                <div class="inline-alert-action">
+                  <button id="confirm-delete" class="mini-btn mini-btn-danger" type="button">Confirm delete</button>
+                  <button id="cancel-delete" class="mini-btn" type="button">Keep config</button>
+                </div>
               </div>
             </div>
 
-            <div class="brief-grid">
-              <div class="task-col">
-                <div class="field-head">
-                  <label for="task-input" class="field-label">Task for the agent</label>
-                  <button id="reset-task" class="mini-btn" type="button">
-                    <span class="icon-slot" data-icon="undo" aria-hidden="true"></span><span>Reset task</span>
-                  </button>
+            <div id="template-banner" class="template-banner" hidden>
+              <div class="template-banner-copy">
+                <span class="icon-slot template-banner-icon" data-icon="book" aria-hidden="true"></span>
+                <div>
+                  <strong>Starter template</strong> — read-only. Duplicate it to edit and save your own config.
+                  <p id="template-lesson" class="template-lesson"></p>
                 </div>
-                <textarea id="task-input" class="task-input" rows="4" spellcheck="true" aria-describedby="task-hint"></textarea>
-                <p id="task-hint" class="field-hint">Edits apply to the next run. Leave blank to use the scenario's default task.</p>
-                <div id="run-action-error" class="inline-alert inline-alert-danger" role="alert" hidden></div>
-                <div class="run-row">
-                  <button id="run-button" class="primary-btn" type="button" disabled>
-                    <span class="icon-slot" data-icon="play" aria-hidden="true"></span><span id="run-button-label">Run demo</span>
-                  </button>
-                  <button id="cancel-button" class="cancel-btn" type="button" hidden>
-                    <span class="icon-slot" data-icon="stop" aria-hidden="true"></span><span id="cancel-button-label">Cancel run</span>
-                  </button>
-                  <span id="run-hint" class="run-hint"></span>
-                </div>
-                <p class="brief-note">
-                  <span class="icon-slot brief-note-icon" data-icon="shield" aria-hidden="true"></span>
-                  <span>Every tool call is authorized by <code>rodentd</code> before an adapter runs. Denied calls never execute.</span>
-                </p>
               </div>
+              <button id="duplicate-template-btn" class="mini-btn mini-btn-strong" type="button">Duplicate to edit</button>
+            </div>
 
-              <div class="facts-col">
-                <div class="tool-block">
-                  <div class="fact-head">
-                    <h2 class="fact-title">Network-routed tools</h2>
-                    <span id="tools-count" class="fact-count"></span>
-                  </div>
-                  <ul id="tool-list" class="tool-list" aria-label="Scenario tools"></ul>
-                </div>
-                <div class="facts-split">
-                  <div class="expected-block">
-                    <h2 class="fact-title">Expected on the wire</h2>
-                    <ul id="expected-list" class="expected-list"></ul>
-                  </div>
-                  <div class="limits-block">
-                    <h2 class="fact-title">Run limits</h2>
-                    <dl id="limits-list" class="limits-list"></dl>
-                  </div>
-                </div>
+            <div id="config-validation" class="inline-alert" role="status" hidden></div>
+
+            <div id="run-bar" class="run-bar">
+              <div class="segmented segmented-light" role="group" aria-label="Run mode">
+                <button id="mode-demo" class="seg-btn" type="button" aria-pressed="true">
+                  <span class="icon-slot" data-icon="flask" aria-hidden="true"></span><span>Demo</span>
+                </button>
+                <button id="mode-live" class="seg-btn" type="button" aria-pressed="false">
+                  <span class="icon-slot" data-icon="key" aria-hidden="true"></span><span>Live</span>
+                </button>
               </div>
+              <button id="run-button" class="primary-btn" type="button" disabled>
+                <span class="icon-slot" data-icon="play" aria-hidden="true"></span><span id="run-button-label">Run demo</span>
+              </button>
+              <button id="cancel-button" class="cancel-btn" type="button" hidden>
+                <span class="icon-slot" data-icon="stop" aria-hidden="true"></span><span id="cancel-button-label">Cancel run</span>
+              </button>
+              <span id="run-hint" class="run-hint"></span>
+            </div>
+            <div id="run-action-error" class="inline-alert inline-alert-danger" role="alert" hidden></div>
+
+            <p class="brief-note">
+              <span class="icon-slot brief-note-icon" data-icon="shield" aria-hidden="true"></span>
+              <span>Every tool call is authorized by <code>rodentd</code> before an adapter runs. Denied calls never execute.</span>
+            </p>
+
+            <div id="editor-form" class="editor-form">
+              <section class="editor-section" aria-labelledby="sec-agent">
+                <div class="editor-section-head">
+                  <div>
+                    <h2 id="sec-agent" class="fact-title">Agent &amp; task</h2>
+                    <p class="editor-section-note">Who is acting, what you are asking, and the system prompt sent with every turn.</p>
+                  </div>
+                </div>
+                <div class="form-grid cols-3">
+                  <label class="form-field">
+                    <span class="form-label">Config ID</span>
+                    <input id="config-id-input" class="form-input mono-input" type="text" placeholder="my-agent" spellcheck="false" autocomplete="off">
+                    <span class="form-hint">Filename in the config library: lowercase letters, digits, hyphens.</span>
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Agent ID</span>
+                    <input id="agent-input" class="form-input mono-input" type="text" placeholder="scout" spellcheck="false" autocomplete="off">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Denial detail shown to the model</span>
+                    <select id="denial-select" class="form-input">
+                      <option value="code">code + flow ID</option>
+                      <option value="trace">full trace</option>
+                      <option value="none">generic error</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label class="form-field form-field-wide">
+                    <span class="form-label">Task</span>
+                    <textarea id="task-input" class="form-input form-textarea" rows="3" spellcheck="true"></textarea>
+                    <span class="form-hint">What the agent should do. This is the user message for the run.</span>
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label class="form-field form-field-wide">
+                    <span class="form-label">System prompt</span>
+                    <textarea id="prompt-input" class="form-input form-textarea" rows="5" spellcheck="true"></textarea>
+                    <span class="form-hint">Inline prompt; file-based prompts stay in the CLI. Tell the agent that tool calls are authorized by <code>rodentd</code> and blocked calls must be reported.</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="editor-section" aria-labelledby="sec-model">
+                <div class="editor-section-head">
+                  <div>
+                    <h2 id="sec-model" class="fact-title">Model &amp; demo turns</h2>
+                    <p class="editor-section-note">Use an OpenAI-compatible endpoint or the scripted demo provider. API keys stay server-side.</p>
+                  </div>
+                  <span id="model-key-status" class="key-status"></span>
+                </div>
+                <div class="form-grid cols-4">
+                  <label class="form-field">
+                    <span class="form-label">Provider</span>
+                    <select id="model-provider-select" class="form-input">
+                      <option value="openai">OpenAI-compatible</option>
+                      <option value="demo">Demo (scripted)</option>
+                    </select>
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Model</span>
+                    <input id="model-id-input" class="form-input mono-input" type="text" placeholder="deepseek-v4.1-flash" spellcheck="false" autocomplete="off">
+                  </label>
+                  <label class="form-field form-field-span-2">
+                    <span class="form-label">Base URL</span>
+                    <input id="model-base-url-input" class="form-input mono-input" type="url" placeholder="https://opencode.ai/inference/go/openai/v1" spellcheck="false" autocomplete="off">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">API key env var</span>
+                    <input id="model-key-env-input" class="form-input mono-input" type="text" placeholder="OPENCODE_API_KEY" spellcheck="false" autocomplete="off">
+                    <span class="form-hint">Resolved server-side; also falls back to <code>~/.config/rodent/opencode.key</code>.</span>
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max tokens</span>
+                    <input id="model-max-tokens-input" class="form-input" type="number" min="0" step="1">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Temperature</span>
+                    <input id="model-temperature-input" class="form-input" type="number" min="0" max="2" step="0.05" placeholder="default">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Timeout (seconds)</span>
+                    <input id="model-timeout-input" class="form-input" type="number" min="1" max="3600" step="1">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max retries</span>
+                    <input id="model-max-retries-input" class="form-input" type="number" min="0" max="10" step="1" placeholder="default">
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label class="form-field form-field-wide">
+                    <span class="form-label">Demo turns (JSON array)</span>
+                    <textarea id="demo-turns-input" class="form-input form-textarea mono-input" rows="4" spellcheck="false" placeholder="[]"></textarea>
+                    <span class="form-hint">Scripted assistant turns for zero-key Demo runs. Leave empty to disable Demo mode. Each entry may have <code>content</code> and/or <code>tool_calls</code>.</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="editor-section" aria-labelledby="sec-tools">
+                <div class="editor-section-head">
+                  <div>
+                    <h2 id="sec-tools" class="fact-title">Tools &amp; adapters</h2>
+                    <p class="editor-section-note">Each tool maps a model function name to a network service and a server-side adapter.</p>
+                  </div>
+                  <button id="add-tool-button" class="mini-btn" type="button">
+                    <span class="icon-slot" data-icon="plus" aria-hidden="true"></span><span>Add tool</span>
+                  </button>
+                </div>
+                <div id="tools-list" class="tool-editor-list"></div>
+              </section>
+
+              <section class="editor-section" aria-labelledby="sec-limits">
+                <div class="editor-section-head">
+                  <div>
+                    <h2 id="sec-limits" class="fact-title">Limits &amp; workspace</h2>
+                    <p class="editor-section-note">Run budgets and where workspace-bound adapters may read or write.</p>
+                  </div>
+                </div>
+                <div class="form-grid cols-5">
+                  <label class="form-field">
+                    <span class="form-label">Max turns</span>
+                    <input id="limit-turns" class="form-input" type="number" min="1" max="1000" step="1">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max tool calls</span>
+                    <input id="limit-tool-calls" class="form-input" type="number" min="1" max="10000" step="1">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max total tokens</span>
+                    <input id="limit-tokens" class="form-input" type="number" min="0" step="1">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max allowance (USD)</span>
+                    <input id="limit-allowance" class="form-input" type="number" min="0" step="0.05">
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">Max wall (seconds)</span>
+                    <input id="limit-wall" class="form-input" type="number" min="1" max="86400" step="1">
+                  </label>
+                </div>
+                <div class="form-grid cols-3">
+                  <label class="form-field form-field-span-2">
+                    <span class="form-label">Workspace</span>
+                    <input id="workspace-input" class="form-input mono-input" type="text" placeholder="experiments/fixtures/workspace" spellcheck="false" autocomplete="off">
+                    <span class="form-hint">Relative to <code id="workspace-root-hint">.</code>. Leave empty for synthetic-only tools.</span>
+                  </label>
+                  <label class="form-field">
+                    <span class="form-label">User agent header</span>
+                    <input id="user-agent-input" class="form-input mono-input" type="text" placeholder="rodent-harness/0.1" spellcheck="false" autocomplete="off">
+                  </label>
+                </div>
+                <label class="check-label editor-check">
+                  <input id="ephemeral-checkbox" type="checkbox">
+                  <span>Copy the workspace into an ephemeral run directory before building tools</span>
+                </label>
+              </section>
             </div>
           </div>
         </section>
@@ -305,7 +485,7 @@
   </div>
 
   <noscript>
-    <div class="noscript">The rodent playground needs JavaScript to talk to <code>rodent-harness ui</code>.</div>
+    <div class="noscript">The rodent harness workbench needs JavaScript to talk to <code>rodent-harness ui</code>.</div>
   </noscript>
 </body>
 </html>

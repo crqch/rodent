@@ -59,6 +59,18 @@ func cmdUI(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			opts.ScenarioRoot = v
+		case "--config-root":
+			v, ok := needVal()
+			if !ok {
+				return 2
+			}
+			opts.ConfigRoot = v
+		case "--workspace-root":
+			v, ok := needVal()
+			if !ok {
+				return 2
+			}
+			opts.WorkspaceRoot = v
 		case "--transcript-dir":
 			v, ok := needVal()
 			if !ok {
@@ -127,9 +139,10 @@ func cmdUI(args []string, stdout, stderr io.Writer) int {
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
 
-	fmt.Fprintf(stdout, "rodent-harness playground %s\n", version)
+	fmt.Fprintf(stdout, "rodent-harness workbench %s\n", version)
 	fmt.Fprintf(stdout, "  open    %s\n", url)
-	fmt.Fprintf(stdout, "  lab     scenarios %s · transcripts %s · state %s\n", srv.ScenarioRoot(), srv.TranscriptDir(), srv.StatePath())
+	fmt.Fprintf(stdout, "  lab     templates %s · configs %s · workspace root %s\n", srv.ScenarioRoot(), srv.ConfigRoot(), srv.WorkspaceRoot())
+	fmt.Fprintf(stdout, "  state   %s · transcripts %s\n", srv.StatePath(), srv.TranscriptDir())
 	fmt.Fprintf(stdout, "  daemon  unix:%s\n", srv.SocketPath())
 	fmt.Fprintf(stdout, "  note    local-only loopback server; every tool adapter still runs as your user\n")
 	fmt.Fprintf(stdout, "  stop    Ctrl-C\n")

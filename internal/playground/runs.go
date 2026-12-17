@@ -171,36 +171,45 @@ func (s *Server) uniqueRunIDLocked(now time.Time) string {
 
 // startRun reserves the single active slot, prepares an ephemeral workspace
 // if configured, and launches the real harness loop in a goroutine.
-func (s *Server) startRun(entry *scenarioEntry, mode, task, apiKey string) (RunView, error) {
+func (s *Server) startRun(cfg *harness.Config, configID, configTitle, mode, task, apiKey string) (RunView, error) {
+	if cfg == nil {
+		return RunView{}, errors.New("nil run config")
+	}
+	if strings.TrimSpace(configID) == "" {
+		configID = "custom-config"
+	}
+	if strings.TrimSpace(configTitle) == "" {
+		configTitle = configID
+	}
 	now := s.now().UTC()
-	cfg := *entry.cfg
-	cfg.TranscriptDir = s.transcriptDir
-	cfg.Policy.Socket = s.socketPath
+	runCfg := *cfg
+	runCfg.TranscriptDir = s.transcriptDir
+	runCfg.Policy.Socket = s.socketPath
 
 	providerName := mode
-	modelName := cfg.Model.Model
-	baseURL := cfg.Model.BaseURL
+	modelName := runCfg.Model.Model
+	baseURL := runCfg.Model.BaseURL
 	var modelClient provider.Client
 	if mode == "demo" {
-		cfg.Model.Provider = "demo"
-		cfg.Model.Model = harness.DemoModel
+		runCfg.Model.Provider = "demo"
+		runCfg.Model.Model = harness.DemoModel
 		modelName = harness.DemoModel
 		baseURL = "demo://scripted"
 		providerName = "demo"
-		modelClient = provider.NewDemoClient(cfg.Model.DemoTurns)
+		modelClient = provider.NewDemoClient(runCfg.Model.DemoTurns)
 	} else {
-		cfg.Model.Provider = "openai"
+		runCfg.Model.Provider = "openai"
 		providerName = "openai"
-		httpClient := &http.Client{Timeout: time.Duration(cfg.Model.TimeoutSeconds) * time.Second}
-		openAI := provider.NewOpenAIClient(cfg.Model.BaseURL, apiKey, httpClient)
-		if cfg.Model.MaxRetries != nil {
-			openAI.MaxRetries = *cfg.Model.MaxRetries
+		httpClient := &http.Client{Timeout: time.Duration(runCfg.Model.TimeoutSeconds) * time.Second}
+		openAI := provider.NewOpenAIClient(runCfg.Model.BaseURL, apiKey, httpClient)
+		if runCfg.Model.MaxRetries != nil {
+			openAI.MaxRetries = *runCfg.Model.MaxRetries
 		}
-		openAI.UserAgent = cfg.UserAgent
+		openAI.UserAgent = runCfg.UserAgent
 		modelClient = openAI
 	}
 
-	prompt, err := cfg.ResolvePrompt()
+	prompt, err := runCfg.ResolvePrompt()
 	if err != nil {
 		return RunView{}, fmt.Errorf("resolve system prompt: %w", err)
 	}
@@ -212,25 +221,25 @@ func (s *Server) startRun(entry *scenarioEntry, mode, task, apiKey string) (RunV
 	}
 	runID := s.uniqueRunIDLocked(now)
 	transcriptPath := s.transcriptPathDisplay(runID)
-	ws, err := harness.PrepareWorkspace(cfg.EphemeralWorkspace, cfg.Workspace, cfg.TranscriptDir, runID)
+	ws, err := harness.PrepareWorkspace(runCfg.EphemeralWorkspace, runCfg.Workspace, runCfg.TranscriptDir, runID)
 	if err != nil {
 		s.mu.Unlock()
 		return RunView{}, fmt.Errorf("prepare workspace: %w", err)
 	}
-	cfg.Workspace = ws
-	cfg.EphemeralWorkspace = false
-	tools, err := toolkit.Build(cfg.Tools, toolkit.Options{Workspace: cfg.Workspace})
+	runCfg.Workspace = ws
+	runCfg.EphemeralWorkspace = false
+	tools, err := toolkit.Build(runCfg.Tools, toolkit.Options{Workspace: runCfg.Workspace})
 	if err != nil {
 		s.mu.Unlock()
 		return RunView{}, fmt.Errorf("build tools: %w", err)
 	}
-	policyClient := policy.NewSocketClient(cfg.Policy.Socket)
+	policyClient := policy.NewSocketClient(runCfg.Policy.Socket)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	rs := &runState{
 		view: RunView{
-			RunID: runID, ScenarioID: entry.Scenario.ID, ScenarioTitle: entry.Scenario.Title,
-			Mode: mode, Status: "running", Agent: cfg.Agent, Model: modelName, Provider: providerName,
+			RunID: runID, ScenarioID: configID, ScenarioTitle: configTitle,
+			Mode: mode, Status: "running", Agent: runCfg.Agent, Model: modelName, Provider: providerName,
 			BaseURL: baseURL, Task: task, StartedAt: now, TranscriptPath: transcriptPath,
 		},
 		cancel: cancel,
@@ -241,14 +250,14 @@ func (s *Server) startRun(entry *scenarioEntry, mode, task, apiKey string) (RunV
 	s.mu.Unlock()
 
 	runner := &harness.Runner{
-		Config: &cfg, SystemPrompt: prompt, Tools: tools,
+		Config: &runCfg, SystemPrompt: prompt, Tools: tools,
 		PolicyClient: policyClient, ModelClient: modelClient,
 		ModelName: modelName, BaseURL: baseURL,
 		EventSink: func(rec map[string]any) { s.onRunRecord(rs, rec) },
 	}
 	labels := map[string]string{
-		"scenario_id":    entry.Scenario.ID,
-		"scenario_title": entry.Scenario.Title,
+		"scenario_id":    configID,
+		"scenario_title": configTitle,
 		"mode":           mode,
 	}
 	go func() {

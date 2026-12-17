@@ -99,16 +99,21 @@ adapter runs only when the network returns allowed=true; /v1/complete then
 records the real response size and trace. Denied calls return a network error
 to the model. A JSONL transcript is always written for completed runs.
 
-UI PLAYGROUND OPTIONS
+HARNESS WORKBENCH OPTIONS
   --addr HOST:PORT       loopback listen address (default 127.0.0.1:0 random port)
-  --scenario-root DIR    directory containing scenarios.json (default experiments)
+  --scenario-root DIR    starter template registry root (default experiments)
+  --config-root DIR      managed editable config library (default .rodent/configs)
+  --workspace-root DIR   allowed root for config workspaces (default .)
   --transcript-dir DIR   transcript directory (default .rodent/runs)
   --state FILE           engine state file (default $RODENT_STATE or .rodent/state.json)
-  --socket PATH          override every scenario's rodentd Unix socket
-  Opens a local-only loopback bench for demo/live scenario runs, a causal
-  timeline, run history, and read-only topology/reachability. The printed URL
-  contains a one-time session link and is exchanged for an HttpOnly cookie.
-  No admin endpoints are added to rodentd; keys stay server-side.
+  --socket PATH          override every config's rodentd Unix socket
+  Opens a local-only loopback harness workbench for creating, editing,
+  importing/exporting, and running strict harness configs (agent, prompt,
+  model, tools/adapters, limits, workspace), with a causal timeline, run
+  history, and read-only topology/reachability. The printed URL contains a
+  session link exchanged for an HttpOnly cookie. Startup templates are read-only;
+  saved configs live under the config root. No admin endpoints are added to
+  rodentd; API keys stay server-side.
 
 EXIT CODES
   0  run completed (even if some tool calls were blocked by policy)

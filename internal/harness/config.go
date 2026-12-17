@@ -83,14 +83,20 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
+	return ParseConfig(data, path)
+}
+
+// ParseConfig decodes and validates strict JSON config bytes. label is used in
+// decode error messages (typically a file path or request description).
+func ParseConfig(data []byte, label string) (*Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", path, err)
+		return nil, fmt.Errorf("parse config %s: %w", label, err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return nil, fmt.Errorf("parse config %s: unexpected trailing data", path)
+		return nil, fmt.Errorf("parse config %s: unexpected trailing data", label)
 	}
 	if err := cfg.ApplyDefaults(); err != nil {
 		return nil, err

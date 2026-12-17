@@ -1,4 +1,4 @@
-/* rodent playground — vanilla ES module, no build step, strict-CSP friendly. */
+/* rodent harness workbench — vanilla ES module, no build step, strict-CSP friendly. */
 
 const API_BASE = "/api/v1";
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -15,11 +15,16 @@ const POLL_RETRY_MS = 1200;
 const byId = (id) => document.getElementById(id);
 
 const el = {
-  scenarioCount: byId("scenario-count"),
-  scenarioList: byId("scenario-list"),
+  libraryCount: byId("library-count"),
+  libraryList: byId("library-list"),
+  libraryWarnings: byId("library-warnings"),
+  templateCount: byId("template-count"),
+  templateList: byId("template-list"),
+  newConfig: byId("new-config"),
+  importConfigBtn: byId("import-config-btn"),
+  importFile: byId("import-file"),
   modeDemo: byId("mode-demo"),
   modeLive: byId("mode-live"),
-  providerNote: byId("provider-note"),
   daemonLamp: byId("daemon-lamp"),
   daemonTitle: byId("daemon-title"),
   daemonDetail: byId("daemon-detail"),
@@ -39,27 +44,60 @@ const el = {
   authPanel: byId("auth-panel"),
   benchContent: byId("bench-content"),
 
-  briefCard: byId("brief-card"),
-  briefLoading: byId("brief-loading"),
-  briefEmpty: byId("brief-empty"),
-  briefBody: byId("brief-body"),
-  scenarioTitle: byId("scenario-title"),
-  scenarioBlurb: byId("scenario-blurb"),
-  scenarioMeta: byId("scenario-meta"),
-  lessonStrip: byId("lesson-strip"),
-  scenarioLesson: byId("scenario-lesson"),
-  taskInput: byId("task-input"),
-  resetTask: byId("reset-task"),
+  editorCard: byId("editor-card"),
+  editorLoading: byId("editor-loading"),
+  editorEmpty: byId("editor-empty"),
+  editorBody: byId("editor-body"),
+  configSourceTag: byId("config-source-tag"),
+  configDirtyTag: byId("config-dirty-tag"),
+  configTitle: byId("config-title"),
+  configSubtitle: byId("config-subtitle"),
+  saveConfig: byId("save-config"),
+  revertConfig: byId("revert-config"),
+  duplicateConfig: byId("duplicate-config"),
+  exportConfig: byId("export-config"),
+  deleteConfig: byId("delete-config"),
+  deleteConfirm: byId("delete-confirm"),
+  deleteConfirmText: byId("delete-confirm-text"),
+  confirmDelete: byId("confirm-delete"),
+  cancelDelete: byId("cancel-delete"),
+  templateBanner: byId("template-banner"),
+  templateLesson: byId("template-lesson"),
+  duplicateTemplateBtn: byId("duplicate-template-btn"),
+  configValidation: byId("config-validation"),
   runActionError: byId("run-action-error"),
   runButton: byId("run-button"),
   runButtonLabel: byId("run-button-label"),
   cancelButton: byId("cancel-button"),
   cancelButtonLabel: byId("cancel-button-label"),
   runHint: byId("run-hint"),
-  toolsCount: byId("tools-count"),
-  toolList: byId("tool-list"),
-  expectedList: byId("expected-list"),
-  limitsList: byId("limits-list"),
+
+  configIdInput: byId("config-id-input"),
+  agentInput: byId("agent-input"),
+  denialSelect: byId("denial-select"),
+  taskInput: byId("task-input"),
+  promptInput: byId("prompt-input"),
+  modelProviderSelect: byId("model-provider-select"),
+  modelIdInput: byId("model-id-input"),
+  modelBaseUrlInput: byId("model-base-url-input"),
+  modelKeyEnvInput: byId("model-key-env-input"),
+  modelMaxTokensInput: byId("model-max-tokens-input"),
+  modelTemperatureInput: byId("model-temperature-input"),
+  modelTimeoutInput: byId("model-timeout-input"),
+  modelMaxRetriesInput: byId("model-max-retries-input"),
+  demoTurnsInput: byId("demo-turns-input"),
+  modelKeyStatus: byId("model-key-status"),
+  addToolButton: byId("add-tool-button"),
+  toolsList: byId("tools-list"),
+  limitTurns: byId("limit-turns"),
+  limitToolCalls: byId("limit-tool-calls"),
+  limitTokens: byId("limit-tokens"),
+  limitAllowance: byId("limit-allowance"),
+  limitWall: byId("limit-wall"),
+  workspaceInput: byId("workspace-input"),
+  workspaceRootHint: byId("workspace-root-hint"),
+  userAgentInput: byId("user-agent-input"),
+  ephemeralCheckbox: byId("ephemeral-checkbox"),
 
   timelineSection: byId("timeline-section"),
   timelineMeta: byId("timeline-meta"),
@@ -85,12 +123,36 @@ const state = {
   healthLoading: true,
   healthError: null,
 
-  scenarios: [],
-  scenariosLoading: true,
-  scenariosError: null,
-  selectedScenarioId: null,
+  library: [],
+  templates: [],
+  configsLoading: true,
+  configsError: null,
+  configRoot: ".rodent/configs",
+  workspaceRoot: ".",
+  libraryWarnings: [],
+  selectedConfigId: null,
   mode: "demo",
-  taskDrafts: new Map(),
+  editor: {
+    doc: null,
+    baseDoc: null,
+    source: "template", // template | library | draft
+    readonly: false,
+    existsInLibrary: false,
+    templateSummary: null,
+    dirty: false,
+    saving: false,
+    deleteConfirm: false,
+    validation: null,
+    validationPending: false,
+    validationSeq: 0,
+    parseError: "",
+    notice: "",
+    flash: "",
+    flashKind: "",
+    loadedId: null,
+    loading: false,
+    error: null,
+  },
 
   runs: [],
   runsLoading: true,
@@ -351,7 +413,7 @@ async function api(path, opts = {}) {
     throw new ApiError(
       0,
       "network_error",
-      "Cannot reach the local playground server. Is rodent-harness ui still running?"
+      "Cannot reach the local workbench server. Is rodent-harness ui still running?"
     );
   }
   let raw = "";
@@ -569,57 +631,81 @@ function obsToolbar({ metaText = "", onRefresh, loading = false, id = null, acti
 /* Domain helpers                                                      */
 /* ------------------------------------------------------------------ */
 
-function selectedScenario() {
-  return state.scenarios.find((s) => s.id === state.selectedScenarioId) || null;
+const CONFIG_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1";
+const DEFAULT_MODEL = "deepseek-v4.1-flash";
+const DEFAULT_KEY_ENV = "OPENCODE_API_KEY";
+const DEFAULT_USER_AGENT = "rodent-harness/0.1";
+
+function allConfigSummaries() {
+  return [...state.library, ...state.templates];
 }
 
-function scenarioById(id) {
+function summaryById(id) {
   if (id === null || id === undefined) return null;
-  return state.scenarios.find((s) => s.id === String(id)) || null;
+  const key = String(id);
+  return allConfigSummaries().find((s) => s.id === key) || null;
+}
+
+function configTitleFor(id) {
+  const summary = summaryById(id);
+  return summary && summary.title ? summary.title : str(id || "Config");
+}
+
+function selectedSummary() {
+  return summaryById(state.selectedConfigId);
+}
+
+function currentDoc() {
+  return state.editor.doc;
+}
+
+function currentConfigTitle() {
+  const doc = currentDoc();
+  if (state.editor.templateSummary && state.editor.templateSummary.title) return state.editor.templateSummary.title;
+  return doc && doc.id ? doc.id : "Config";
 }
 
 function daemonReachable() {
   return !!(state.health && state.health.rodentd && state.health.rodentd.reachable === true);
 }
 
-function liveCapable(scenario) {
-  return !!(scenario && scenario.needs_key === true && scenario.provider === "openai");
+function validationAvailability() {
+  const v = state.editor.validation;
+  const valid = !!(v && v.valid);
+  return {
+    demo: !!(valid && v.demo_available),
+    live: !!(valid && v.live_available),
+  };
 }
 
-function modeAvailability(scenario) {
-  const modes = state.health && state.health.modes && typeof state.health.modes === "object" ? state.health.modes : null;
-  const demo = !!(scenario && scenario.demo_available === true && (!modes || modes.demo !== false));
-  const live = !!(
-    liveCapable(scenario) &&
-    state.health &&
-    state.health.live_key_available === true &&
-    (!modes || modes.live !== false)
-  );
-  return { demo, live };
-}
-
-function liveUnavailableReason(scenario) {
-  if (!scenario) return "no scenario is selected";
-  if (!liveCapable(scenario)) return "this scenario has no live provider configured";
-  if (!state.health) {
-    return state.healthLoading ? "checking live key availability" : "the playground API is unreachable";
-  }
-  if (state.health.modes && state.health.modes.live === false) return "live mode is disabled by the server";
-  if (state.health.live_key_available !== true) {
-    const reason = state.health.live_key_error ? oneLine(state.health.live_key_error) : "";
-    if (!reason || reason.includes("API key not available")) return "add an API key to use live mode";
-    return reason;
-  }
-  return "";
-}
-
-function resolveModeFor(scenario, preferred) {
-  const avail = modeAvailability(scenario);
+function resolveModeForValidation(preferred) {
+  const avail = validationAvailability();
   if (preferred === "live" && avail.live) return "live";
   if (preferred === "demo" && avail.demo) return "demo";
   if (avail.demo) return "demo";
   if (avail.live) return "live";
   return preferred === "live" ? "live" : "demo";
+}
+
+function modeUnavailableReason(mode) {
+  const v = state.editor.validation;
+  const doc = currentDoc();
+  if (!v) return "the config has not been validated yet";
+  if (!v.valid) return "fix the config errors above first";
+  if (mode === "demo") {
+    if (v.demo_available) return "";
+    if (v.provider === "demo") return "add demo_turns so the scripted provider has turns to replay";
+    return "add scripted demo_turns to run without a model key";
+  }
+  if (v.provider !== "openai") return "this config uses the scripted demo provider; switch its model provider for live runs";
+  if (v.live_available) return "";
+  const raw = v.key && v.key.error ? oneLine(v.key.error) : "";
+  if (!raw || raw.includes("API key not available")) {
+    const env = doc && doc.model && doc.model.api_key_env ? str(doc.model.api_key_env) : DEFAULT_KEY_ENV;
+    return `set $${env} or add ~/.config/rodent/opencode.key (mode 0600)`;
+  }
+  return raw;
 }
 
 function controlsLocked() {
@@ -664,12 +750,6 @@ function isStateUninitialized() {
   return false;
 }
 
-function taskForScenario(scenario) {
-  if (!scenario) return "";
-  if (state.taskDrafts.has(scenario.id)) return state.taskDrafts.get(scenario.id);
-  return scenario.task ? String(scenario.task) : "";
-}
-
 function adapterClass(adapter) {
   const key = str(adapter).toLowerCase();
   const map = {
@@ -682,6 +762,7 @@ function adapterClass(adapter) {
   };
   return map[key] || "other";
 }
+
 
 const LAYER_META = {
   dns: { label: "DNS", cls: "dns" },
@@ -1003,166 +1084,8 @@ function toolMatchesRun(tool, highlights) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sidebar / provider / brief                                          */
+/* Sidebar / config library / editor                                   */
 /* ------------------------------------------------------------------ */
-
-function renderScenarioList() {
-  el.scenarioCount.textContent = state.scenarios.length
-    ? `${state.scenarios.length} file${state.scenarios.length === 1 ? "" : "s"}`
-    : "";
-  const locked = controlsLocked() || state.authRequired;
-
-  if (state.authRequired) {
-    el.scenarioList.replaceChildren(
-      h("p", { class: "side-placeholder", text: "Reopen the printed link to load scenarios." })
-    );
-    return;
-  }
-  if (state.scenariosLoading && !state.scenarios.length) {
-    el.scenarioList.replaceChildren(h("p", { class: "side-placeholder", text: "Reading scenarios…" }));
-    return;
-  }
-  if (state.scenariosError && !state.scenarios.length) {
-    el.scenarioList.replaceChildren(h("p", { class: "side-placeholder is-error", text: "Scenarios unavailable. Retry the connection from the banner." }));
-    return;
-  }
-  if (!state.scenarios.length) {
-    el.scenarioList.replaceChildren(h("p", { class: "side-placeholder", text: "No scenarios found in the scenario root." }));
-    return;
-  }
-
-  const nodes = [];
-  for (const s of state.scenarios) {
-    const selected = s.id === state.selectedScenarioId;
-    const tags = [];
-    if (s.demo_available === true) {
-      const turns = numOrNull(s.demo_turns);
-      const label = turns && turns > 0 ? `${turns} demo turns` : "demo";
-      const tip = turns && turns > 0 ? `${turns} scripted demo turns` : "Scripted demo provider";
-      tags.push(h("span", { class: "mini-tag mini-tag-demo", attrs: { title: tip }, text: label }));
-    }
-
-    const button = h(
-      "button",
-      {
-        class: `scenario-btn${selected ? " is-selected" : ""}`,
-        attrs: {
-          type: "button",
-          "aria-pressed": selected ? "true" : "false",
-          title: selected ? "" : `Load ${s.title || s.id}`,
-          ...(locked ? { "aria-disabled": "true" } : {}),
-        },
-        props: { disabled: locked },
-        dataset: { scenarioId: s.id },
-      },
-      h(
-        "span",
-        { class: "scenario-btn-row" },
-        h("span", { class: "scenario-btn-title", text: s.title || s.id }),
-        h("span", { class: "scenario-btn-agent" }, icon("agent"), h("span", { class: "scenario-btn-agent-text", text: s.agent || "agent" }))
-      ),
-      h(
-        "span",
-        { class: "scenario-btn-row scenario-btn-meta" },
-        h("span", { class: "scenario-btn-id", text: s.id }),
-        h("span", { class: "scenario-tags" }, tags)
-      )
-    );
-    button.addEventListener("click", () => {
-      if (button.disabled) return;
-      const wasFocused = document.activeElement === button;
-      selectScenario(s.id);
-      if (wasFocused) {
-        const next = el.scenarioList.querySelector(".scenario-btn.is-selected");
-        if (next) next.focus({ preventScroll: true });
-      }
-    });
-    nodes.push(button);
-  }
-  el.scenarioList.replaceChildren(...nodes);
-}
-
-function renderProvider() {
-  const s = selectedScenario();
-  const avail = modeAvailability(s);
-  const locked = controlsLocked() || state.authRequired;
-
-  el.modeDemo.disabled = locked || !avail.demo;
-  el.modeLive.disabled = locked || !avail.live;
-  el.modeDemo.classList.toggle("is-active", state.mode === "demo");
-  el.modeLive.classList.toggle("is-active", state.mode === "live");
-  el.modeDemo.setAttribute("aria-pressed", state.mode === "demo" ? "true" : "false");
-  el.modeLive.setAttribute("aria-pressed", state.mode === "live" ? "true" : "false");
-  el.modeDemo.title = avail.demo
-    ? ""
-    : !s
-      ? "Select a scenario first."
-      : s.demo_available
-        ? "Demo mode is disabled by the server."
-        : "This scenario has no scripted demo turns.";
-  el.modeLive.title = avail.live ? "" : `Live disabled: ${liveUnavailableReason(s)}.`;
-
-  const frag = document.createDocumentFragment();
-  if (state.authRequired) {
-    // The auth panel and sidebar status already explain how to recover; keep
-    // the provider note quiet instead of repeating the same instruction.
-  } else if (!s) {
-    frag.appendChild(
-      h("p", {
-        class: "note-line",
-        text: state.scenariosLoading ? "Waiting for a scenario…" : "Select a scenario to configure the provider.",
-      })
-    );
-  } else {
-    if (locked) {
-      frag.appendChild(h("p", { class: "note-line", text: "Provider is locked while a run is active." }));
-    }
-    if (!avail.demo) {
-      frag.appendChild(
-        h("p", {
-          class: "note-line note-alert",
-          text: s.demo_available === true ? "Demo mode is disabled by the server." : "This scenario has no scripted demo turns.",
-        })
-      );
-    }
-    if (liveCapable(s)) {
-      if (!state.health && state.healthLoading) {
-        frag.appendChild(h("p", { class: "note-line", text: "Checking live key availability…" }));
-      } else if (avail.live) {
-        const source = state.health && state.health.live_key_source ? str(state.health.live_key_source) : "server key";
-        frag.appendChild(h("p", { class: "note-line note-ok" }, "Live ready · key from ", h("code", { text: source }), "."));
-        if (state.mode === "live") {
-          frag.appendChild(h("p", { class: "note-line", text: "Live calls are billed by your model provider." }));
-        }
-      } else if (!state.health) {
-        frag.appendChild(h("p", { class: "note-line note-alert", text: "Live is unavailable until the playground API reconnects." }));
-      } else if (state.health.live_key_available !== true) {
-        const raw = state.health.live_key_error ? oneLine(state.health.live_key_error) : "";
-        if (!raw || raw.includes("API key not available")) {
-          frag.appendChild(h("p", { class: "note-line note-alert", text: "Live needs an API key." }));
-          frag.appendChild(
-            h(
-              "p",
-              { class: "note-line" },
-              "Add ",
-              h("code", { text: "~/.config/rodent/opencode.key" }),
-              " (mode 0600) or set ",
-              h("code", { text: "$OPENCODE_API_KEY" }),
-              "."
-            )
-          );
-        } else {
-          frag.appendChild(h("p", { class: "note-line note-alert", text: `Live key unavailable: ${raw}` }));
-        }
-      } else {
-        frag.appendChild(h("p", { class: "note-line note-alert", text: liveUnavailableReason(s) || "Live is unavailable." }));
-      }
-    } else {
-      frag.appendChild(h("p", { class: "note-line", text: "Live isn't available for this scenario." }));
-    }
-  }
-  el.providerNote.replaceChildren(frag);
-}
 
 function renderSidebarStatus() {
   const health = state.health;
@@ -1189,7 +1112,7 @@ function renderSidebarStatus() {
     detail = "";
   } else {
     lampClass += " is-down";
-    title = "Playground API unreachable";
+    title = "Workbench API unreachable";
     detail = "";
   }
 
@@ -1208,121 +1131,515 @@ function renderSidebarStatus() {
   el.appVersion.title = "rodent-harness version";
 }
 
-function syncTaskTextarea() {
-  const s = selectedScenario();
-  if (!s) {
-    el.taskInput.value = "";
-    delete el.taskInput.dataset.scenarioId;
+function configButton({ id, title, agent, sub, tags = [], selected = false, source = "library", disabled = false, onSelect }) {
+  const classes = ["scenario-btn"];
+  if (selected) classes.push("is-selected");
+  const button = h(
+    "button",
+    {
+      class: classes.join(" "),
+      attrs: {
+        type: "button",
+        "aria-pressed": selected ? "true" : "false",
+        "aria-current": selected ? "true" : null,
+        title: selected ? "" : `Open ${title || id}`,
+      },
+      props: { disabled },
+      dataset: { configId: id, source },
+    },
+    h(
+      "span",
+      { class: "scenario-btn-row" },
+      h("span", { class: "scenario-btn-title", text: title || id }),
+      h("span", { class: "scenario-btn-agent" }, icon("agent"), h("span", { class: "scenario-btn-agent-text", text: agent || "agent" }))
+    ),
+    h(
+      "span",
+      { class: "scenario-btn-row scenario-btn-meta" },
+      h("span", { class: "scenario-btn-id", text: sub || id }),
+      h("span", { class: "scenario-tags" }, tags.map((tag) => h("span", { class: `mini-tag${tag.cls ? ` ${tag.cls}` : ""}`, text: tag.text })))
+    )
+  );
+  button.addEventListener("click", () => {
+    if (button.disabled) return;
+    onSelect();
+  });
+  return button;
+}
+
+function focusSelectedConfigButton() {
+  const target = el.libraryList.querySelector(".scenario-btn.is-selected") || el.templateList.querySelector(".scenario-btn.is-selected");
+  if (target && !target.disabled) target.focus({ preventScroll: true });
+}
+
+function renderSidebarLists() {
+  const auth = state.authRequired;
+  const locked = controlsLocked() || auth || state.editor.loading || state.editor.saving;
+  el.newConfig.disabled = locked;
+  el.importConfigBtn.disabled = locked;
+  el.libraryCount.textContent = state.library.length ? String(state.library.length) : "";
+  el.templateCount.textContent = state.templates.length ? String(state.templates.length) : "";
+
+  if (auth) {
+    el.libraryList.replaceChildren(h("p", { class: "side-placeholder", text: "Reopen the printed link to load configs." }));
+    el.templateList.replaceChildren(h("p", { class: "side-placeholder", text: "Reopen the printed link to load templates." }));
+    el.libraryWarnings.hidden = true;
     return;
   }
-  if (el.taskInput.dataset.scenarioId !== s.id) {
-    el.taskInput.value = taskForScenario(s);
-    el.taskInput.dataset.scenarioId = s.id;
+  if (state.configsLoading && !state.library.length && !state.templates.length) {
+    el.libraryList.replaceChildren(h("p", { class: "side-placeholder", text: "Reading config library…" }));
+    el.templateList.replaceChildren(h("p", { class: "side-placeholder", text: "Reading templates…" }));
+    el.libraryWarnings.hidden = true;
+    return;
+  }
+  if (state.configsError && !state.library.length && !state.templates.length) {
+    el.libraryList.replaceChildren(h("p", { class: "side-placeholder is-error", text: "Configs unavailable. Retry the connection from the banner." }));
+    el.templateList.replaceChildren();
+    el.libraryWarnings.hidden = true;
+    return;
+  }
+
+  // Library list (including an unsaved draft at the top).
+  const libraryNodes = [];
+  const ed = state.editor;
+  if (ed.doc && ed.source === "draft" && !ed.existsInLibrary) {
+    const draftId = ed.doc.id || "draft";
+    const draftTitle = draftId || "New draft";
+    const draftSummary = selectedSummary();
+    libraryNodes.push(
+      configButton({
+        id: draftId,
+        title: draftSummary && draftSummary.title && draftSummary.title !== draftId ? draftSummary.title : draftTitle,
+        agent: ed.doc.agent || "agent",
+        sub: ed.doc.model && ed.doc.model.model ? ed.doc.model.model : "draft",
+        tags: [{ text: "draft" }],
+        selected: true,
+        source: "draft",
+        disabled: locked,
+        onSelect: () => {},
+      })
+    );
+    // Give the draft button a stable identity for tests/focus.
+    libraryNodes[libraryNodes.length - 1].dataset.draft = "true";
+  }
+  for (const item of state.library) {
+    libraryNodes.push(
+      configButton({
+        id: item.id,
+        title: item.title || item.id,
+        agent: item.agent,
+        sub: item.model || "model",
+        tags: [{ text: `${formatInt(item.tools_count || 0)} tools` }],
+        selected: ed.source === "library" && state.selectedConfigId === item.id,
+        source: "library",
+        disabled: locked,
+        onSelect: () => selectConfig(item.id, "library"),
+      })
+    );
+  }
+  if (!libraryNodes.length) {
+    libraryNodes.push(
+      h("p", {
+        class: "side-placeholder",
+        text: "No saved configs yet. Start with New config or duplicate a template.",
+      })
+    );
+  }
+  el.libraryList.replaceChildren(...libraryNodes);
+
+  const warnings = Array.isArray(state.libraryWarnings) ? state.libraryWarnings.filter(Boolean) : [];
+  el.libraryWarnings.hidden = warnings.length === 0;
+  el.libraryWarnings.textContent = warnings.length ? `Skipped: ${warnings.join(" · ")}` : "";
+
+  // Starter template list.
+  if (!state.templates.length) {
+    el.templateList.replaceChildren(h("p", { class: "side-placeholder", text: "No starter templates in the scenario registry." }));
+  } else {
+    const templateNodes = state.templates.map((item) => {
+      const turns = numOrNull(item.demo_turns) || 0;
+      const tags = turns > 0 ? [{ text: `${turns} demo turns` }] : [{ text: "no demo script" }];
+      return configButton({
+        id: item.id,
+        title: item.title || item.id,
+        agent: item.agent,
+        sub: item.id,
+        tags,
+        selected: ed.source === "template" && state.selectedConfigId === item.id,
+        source: "template",
+        disabled: locked,
+        onSelect: () => selectConfig(item.id, "template"),
+      });
+    });
+    el.templateList.replaceChildren(...templateNodes);
   }
 }
 
-function renderBrief() {
-  if (state.authRequired) return;
-  const s = selectedScenario();
+function newConfigDocument() {
+  return {
+    id: "",
+    agent: "agent",
+    task: "Describe what you can do in one sentence.",
+    system_prompt:
+      "You are an agent on the rodent network. Every tool call is authorized by rodentd before it can run; if a call is blocked, report the denial code and continue with allowed tools. Finish with a concise answer.",
+    model: {
+      provider: "openai",
+      base_url: DEFAULT_BASE_URL,
+      model: DEFAULT_MODEL,
+      api_key_env: DEFAULT_KEY_ENV,
+      max_tokens: 1200,
+      temperature: 0.2,
+      timeout_seconds: 120,
+      max_retries: 2,
+      demo_turns: [],
+    },
+    tools: [],
+    limits: {
+      max_turns: 8,
+      max_tool_calls: 12,
+      max_total_tokens: 60000,
+      max_allowance_usd: 2,
+      max_wall_seconds: 180,
+    },
+    workspace: "",
+    ephemeral_workspace: false,
+    denial_detail: "code",
+    user_agent: DEFAULT_USER_AGENT,
+  };
+}
 
-  if (state.scenariosLoading && !state.scenarios.length) {
-    el.briefLoading.hidden = false;
-    el.briefEmpty.hidden = true;
-    el.briefBody.hidden = true;
-    return;
+function cloneDoc(doc) {
+  return JSON.parse(JSON.stringify(doc));
+}
+
+function uniqueDraftId(base) {
+  let slug = str(base || "config")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  if (!slug || !/^[a-z0-9]/.test(slug)) slug = `config-${slug}`.replace(/-+/g, "-");
+  if (slug.length > 64) slug = slug.slice(0, 64).replace(/-+$/g, "");
+  if (!CONFIG_ID_RE.test(slug)) slug = "config";
+  let candidate = slug;
+  let n = 2;
+  while (summaryById(candidate)) {
+    const suffix = `-${n++}`;
+    candidate = `${slug.slice(0, 64 - suffix.length).replace(/-+$/g, "")}${suffix}`;
   }
+  return candidate;
+}
 
-  if (!s) {
-    el.briefLoading.hidden = true;
-    el.briefBody.hidden = true;
-    el.briefEmpty.hidden = false;
-    const hasError = !!state.scenariosError;
-    const root = state.health && state.health.scenario_root ? str(state.health.scenario_root) : "";
-    const title = hasError ? "Couldn't load scenarios" : "No scenarios found";
-    const text = hasError
-      ? errorMessage(state.scenariosError)
-      : `The scenario registry${root ? ` at ${root}` : ""} is empty. Add a scenario file and retry.`;
-    el.briefEmpty.className = "brief-state is-block";
-    el.briefEmpty.replaceChildren(
-      stateBlock({
-        tone: hasError ? "error" : "warn",
-        iconName: "folder",
-        title,
-        text,
-        actions: [quietButton({ id: "brief-retry", label: "Retry connection", on: retryConnection })],
+function docToDemoText(doc) {
+  const turns = doc && doc.model && Array.isArray(doc.model.demo_turns) ? doc.model.demo_turns : [];
+  return turns.length ? JSON.stringify(turns, null, 2) : "";
+}
+
+function parseNumInput(input, opts = {}) {
+  const raw = input && input.value !== undefined ? String(input.value).trim() : "";
+  if (raw === "") return opts.nullable ? null : 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return opts.nullable ? null : 0;
+  return n;
+}
+
+function syncStaticFieldsToDoc() {
+  const doc = state.editor.doc;
+  if (!doc) return;
+  doc.id = el.configIdInput.value.trim();
+  doc.agent = el.agentInput.value.trim();
+  doc.denial_detail = el.denialSelect.value;
+  doc.task = el.taskInput.value;
+  doc.system_prompt = el.promptInput.value;
+  if (!doc.model || typeof doc.model !== "object") doc.model = {};
+  doc.model.provider = el.modelProviderSelect.value;
+  doc.model.model = el.modelIdInput.value.trim();
+  doc.model.base_url = el.modelBaseUrlInput.value.trim();
+  doc.model.api_key_env = el.modelKeyEnvInput.value.trim();
+  doc.model.max_tokens = parseNumInput(el.modelMaxTokensInput);
+  doc.model.temperature = parseNumInput(el.modelTemperatureInput, { nullable: true, float: true });
+  doc.model.timeout_seconds = parseNumInput(el.modelTimeoutInput);
+  doc.model.max_retries = parseNumInput(el.modelMaxRetriesInput, { nullable: true });
+  if (!doc.limits || typeof doc.limits !== "object") doc.limits = {};
+  doc.limits.max_turns = parseNumInput(el.limitTurns);
+  doc.limits.max_tool_calls = parseNumInput(el.limitToolCalls);
+  doc.limits.max_total_tokens = parseNumInput(el.limitTokens);
+  doc.limits.max_allowance_usd = parseNumInput(el.limitAllowance, { float: true });
+  doc.limits.max_wall_seconds = parseNumInput(el.limitWall);
+  doc.workspace = el.workspaceInput.value.trim();
+  doc.ephemeral_workspace = !!el.ephemeralCheckbox.checked;
+  doc.user_agent = el.userAgentInput.value.trim();
+}
+
+function applyDocToForm() {
+  const doc = state.editor.doc;
+  if (!doc) return;
+  el.configIdInput.value = doc.id || "";
+  el.agentInput.value = doc.agent || "";
+  el.denialSelect.value = doc.denial_detail || "code";
+  el.taskInput.value = doc.task || "";
+  el.promptInput.value = doc.system_prompt || "";
+  const model = doc.model || {};
+  el.modelProviderSelect.value = model.provider || "openai";
+  el.modelIdInput.value = model.model || "";
+  el.modelBaseUrlInput.value = model.base_url || "";
+  el.modelKeyEnvInput.value = model.api_key_env || "";
+  el.modelMaxTokensInput.value = model.max_tokens !== undefined && model.max_tokens !== null ? String(model.max_tokens) : "";
+  el.modelTemperatureInput.value = model.temperature !== undefined && model.temperature !== null ? String(model.temperature) : "";
+  el.modelTimeoutInput.value = model.timeout_seconds !== undefined && model.timeout_seconds !== null ? String(model.timeout_seconds) : "";
+  el.modelMaxRetriesInput.value = model.max_retries !== undefined && model.max_retries !== null ? String(model.max_retries) : "";
+  el.demoTurnsInput.value = docToDemoText(doc);
+  const limits = doc.limits || {};
+  el.limitTurns.value = limits.max_turns !== undefined && limits.max_turns !== null ? String(limits.max_turns) : "";
+  el.limitToolCalls.value = limits.max_tool_calls !== undefined && limits.max_tool_calls !== null ? String(limits.max_tool_calls) : "";
+  el.limitTokens.value = limits.max_total_tokens !== undefined && limits.max_total_tokens !== null ? String(limits.max_total_tokens) : "";
+  el.limitAllowance.value = limits.max_allowance_usd !== undefined && limits.max_allowance_usd !== null ? String(limits.max_allowance_usd) : "";
+  el.limitWall.value = limits.max_wall_seconds !== undefined && limits.max_wall_seconds !== null ? String(limits.max_wall_seconds) : "";
+  el.workspaceInput.value = doc.workspace || "";
+  el.ephemeralCheckbox.checked = !!doc.ephemeral_workspace;
+  el.userAgentInput.value = doc.user_agent || "";
+  el.workspaceRootHint.textContent = state.workspaceRoot || ".";
+  renderTools();
+  setFormDisabled();
+}
+
+function editorInputsLocked() {
+  return state.authRequired || controlsLocked() || state.editor.saving || !state.editor.doc;
+}
+
+function setFormDisabled() {
+  const locked = editorInputsLocked();
+  const readonly = state.editor.readonly;
+  const disableAll = locked || readonly;
+  const fields = [
+    el.configIdInput, el.agentInput, el.denialSelect, el.taskInput, el.promptInput,
+    el.modelProviderSelect, el.modelIdInput, el.modelBaseUrlInput, el.modelKeyEnvInput,
+    el.modelMaxTokensInput, el.modelTemperatureInput, el.modelTimeoutInput, el.modelMaxRetriesInput,
+    el.demoTurnsInput, el.limitTurns, el.limitToolCalls, el.limitTokens, el.limitAllowance,
+    el.limitWall, el.workspaceInput, el.ephemeralCheckbox, el.userAgentInput,
+  ];
+  for (const field of fields) {
+    if (!field) continue;
+    field.disabled = disableAll;
+  }
+  el.configIdInput.disabled = disableAll || state.editor.existsInLibrary;
+  el.addToolButton.disabled = disableAll;
+  el.toolsList.querySelectorAll("input, select, textarea, button").forEach((node) => {
+    if (node.dataset && node.dataset.toolRemove !== undefined) node.disabled = disableAll;
+    else node.disabled = disableAll;
+  });
+}
+
+function toggleToolAdapterGroups(card, adapter) {
+  card.querySelectorAll("[data-adapter-group]").forEach((group) => {
+    const key = group.dataset.adapterGroup;
+    const show = key === "fs" ? String(adapter).startsWith("fs.") : key === adapter;
+    group.hidden = !show;
+  });
+}
+
+function toolTextField(label, value, attrs = {}, hint = "") {
+  const { wide = false, ...inputAttrs } = attrs;
+  const input = h("input", {
+    class: "form-input mono-input",
+    attrs: { type: "text", spellcheck: "false", autocomplete: "off", ...inputAttrs },
+    props: { value: value === undefined || value === null ? "" : String(value) },
+  });
+  return h(
+    "label",
+    { class: `form-field${wide ? " form-field-span-2" : ""}` },
+    h("span", { class: "form-label", text: label }),
+    input,
+    hint ? h("span", { class: "form-hint", text: hint }) : null
+  );
+}
+
+function toolNumberField(label, value, attrs = {}) {
+  const input = h("input", {
+    class: "form-input",
+    attrs: { type: "number", min: "0", step: "1", ...attrs },
+    props: { value: value === undefined || value === null || value === 0 ? "" : String(value) },
+  });
+  return h("label", { class: "form-field" }, h("span", { class: "form-label", text: label }), input);
+}
+
+function renderTools() {
+  const doc = currentDoc();
+  const tools = doc && Array.isArray(doc.tools) ? doc.tools : [];
+  if (!tools.length) {
+    el.toolsList.replaceChildren(
+      h("div", {
+        class: "tool-empty",
+        text: "No tools configured. Add a tool to let the model call a network service through an adapter.",
       })
     );
+    setFormDisabled();
     return;
   }
-
-  el.briefLoading.hidden = true;
-  el.briefEmpty.hidden = true;
-  el.briefEmpty.replaceChildren();
-  el.briefEmpty.className = "brief-state is-block";
-  el.briefBody.hidden = false;
-
-  el.scenarioTitle.textContent = s.title || s.id;
-  el.scenarioBlurb.textContent = s.blurb || "";
-  el.scenarioBlurb.hidden = !s.blurb;
-  const lesson = s.lesson ? str(s.lesson) : "";
-  el.lessonStrip.hidden = !lesson;
-  el.scenarioLesson.textContent = lesson;
-
-  const chips = [
-    h("span", { class: "meta-chip meta-chip-mono", attrs: { title: "Scenario ID" } }, icon("file"), h("span", { text: s.id })),
-    h("span", { class: "meta-chip meta-chip-agent" }, icon("agent"), h("span", { text: `agent ${s.agent || "—"}` })),
-    h("span", { class: "meta-chip meta-chip-model" }, icon("cpu"), h("span", { text: s.model || "model" })),
+  const adapterOptions = [
+    ["synthetic", "synthetic · scripted reply"],
+    ["fs.read", "fs.read · workspace file"],
+    ["fs.write", "fs.write · workspace file"],
+    ["fs.list", "fs.list · workspace directory"],
+    ["cmd.run", "cmd.run · allowlisted command"],
+    ["http.fetch", "http.fetch · allowlisted URL"],
   ];
-  el.scenarioMeta.replaceChildren(...chips);
-
-  syncTaskTextarea();
-
-  const tools = Array.isArray(s.tools) ? s.tools.filter((t) => t && typeof t === "object") : [];
-  el.toolsCount.textContent = `${tools.length}`;
-  if (tools.length) {
-    const items = tools.map((tool) => {
-      const name = tool.name ? str(tool.name) : "tool";
-      const adapter = tool.adapter ? str(tool.adapter) : "adapter";
-      return h(
-        "li",
-        { class: "tool-item", attrs: tool.description ? { title: str(tool.description) } : null },
+  const cards = tools.map((tool, index) => {
+    const adapter = tool.adapter || "synthetic";
+    const adapterSelect = h(
+      "select",
+      { class: "form-input", dataset: { toolField: "adapter" } },
+      adapterOptions.map(([value, label]) => h("option", { attrs: { value }, props: { selected: value === adapter }, text: label }))
+    );
+    const card = h(
+      "div",
+      { class: "tool-editor", dataset: { toolIndex: String(index) } },
+      h(
+        "div",
+        { class: "tool-editor-head" },
+        h("span", { class: "tool-editor-title" }, icon("tool"), h("span", { text: `Tool ${index + 1}` })),
         h(
-          "div",
-          { class: "tool-item-head" },
-          h("span", { class: "tool-item-name", text: name }),
-          h("span", { class: `adapter-badge adapter-${adapterClass(adapter)}`, text: adapter })
+          "button",
+          { class: "tool-remove-btn", attrs: { type: "button" }, dataset: { toolRemove: String(index) } },
+          icon("trash"),
+          h("span", { text: "Remove" })
+        )
+      ),
+      h(
+        "div",
+        { class: "tool-grid" },
+        toolTextField("Name", tool.name || "", { placeholder: "web_search", wide: true }),
+        toolTextField("Service", tool.service || "", { placeholder: "web.search.atlas.rodent", wide: true }),
+        h("label", { class: "form-field" }, h("span", { class: "form-label", text: "Adapter" }), adapterSelect),
+        toolTextField("Description (shown to the model)", tool.description || "", { placeholder: "Search the synthetic index. Args: {\"input\": \"query\"}.", wide: true })
+      ),
+      // The Name input needs the tool field dataset too; patch fields below via wrapper querySelector.
+      h(
+        "div",
+        { class: "tool-adapter-fields", dataset: { adapterGroup: "synthetic" } },
+        h(
+          "label",
+          { class: "form-field form-field-span-2" },
+          h("span", { class: "form-label", text: "Reply template" }),
+          h("input", {
+            class: "form-input mono-input",
+            attrs: { type: "text", placeholder: "results for {input}", autocomplete: "off" },
+            props: { value: tool.reply || "" },
+            dataset: { toolAdapterField: "reply" },
+          }),
+          h("span", { class: "form-hint", text: "The scripted tool output. Supports {input}, {service}, {workspace}, and {agent}." })
+        )
+      ),
+      h(
+        "div",
+        { class: "tool-adapter-fields", dataset: { adapterGroup: "cmd.run" } },
+        h(
+          "label",
+          { class: "form-field form-field-span-2" },
+          h("span", { class: "form-label", text: "Allowed programs" }),
+          h("input", {
+            class: "form-input mono-input",
+            attrs: { type: "text", placeholder: "go, echo", autocomplete: "off" },
+            props: { value: (tool.allowed_programs || []).join(", ") },
+            dataset: { toolAdapterField: "allowed_programs" },
+          }),
+          h("span", { class: "form-hint", text: "Comma-separated exact program names. Commands run as your user without a shell." })
         ),
-        h("div", { class: "tool-item-service", text: tool.service ? str(tool.service) : "service not listed" })
-      );
+        toolNumberField("Timeout (seconds)", tool.timeout_seconds, { min: "1", max: "300" }),
+        toolNumberField("Max output bytes", tool.max_output_bytes, { max: "16777216" })
+      ),
+      h(
+        "div",
+        { class: "tool-adapter-fields", dataset: { adapterGroup: "http.fetch" } },
+        h(
+          "label",
+          { class: "form-field form-field-span-2" },
+          h("span", { class: "form-label", text: "Allowed hosts" }),
+          h("input", {
+            class: "form-input mono-input",
+            attrs: { type: "text", placeholder: "api.example.com, *.docs.example.com", autocomplete: "off" },
+            props: { value: (tool.allowed_hosts || []).join(", ") },
+            dataset: { toolAdapterField: "allowed_hosts" },
+          }),
+          h("span", { class: "form-hint", text: "Comma-separated hosts or wildcard patterns; optional :port." })
+        ),
+        toolNumberField("Timeout (seconds)", tool.timeout_seconds, { min: "1", max: "300" }),
+        toolNumberField("Max output bytes", tool.max_output_bytes, { max: "16777216" }),
+        h(
+          "label",
+          { class: "check-label tool-adapter-note" },
+          h("input", {
+            attrs: { type: "checkbox" },
+            props: { checked: !!tool.allow_private },
+            dataset: { toolAdapterField: "allow_private" },
+          }),
+          h("span", { text: "Allow private-network destinations (explicit opt-in; not for untrusted prompts)" })
+        )
+      ),
+      h(
+        "div",
+        { class: "tool-adapter-fields", dataset: { adapterGroup: "fs" } },
+        h("p", {
+          class: "tool-adapter-note",
+          text: "Filesystem adapters stay confined to the configured workspace root: relative paths only, with symlink/traversal/size guards.",
+        }),
+        toolNumberField("Max file bytes (read/write)", tool.max_file_bytes, { max: "67108864" })
+      )
+    );
+    // Label the common fields for event delegation.
+    const commonFields = card.querySelectorAll(".tool-grid .form-field");
+    const fieldNames = ["name", "service", "adapter", "description"];
+    commonFields.forEach((field, i) => {
+      const control = field.querySelector("input, select");
+      if (!control) return;
+      if (fieldNames[i] === "adapter") control.dataset.toolField = "adapter";
+      else control.dataset.toolField = fieldNames[i] || "";
     });
-    el.toolList.replaceChildren(...items);
+    // Label adapter numeric controls in the cmd/http groups by their field order.
+    const cmdFields = card.querySelectorAll('[data-adapter-group="cmd.run"] .form-field');
+    if (cmdFields[1]) cmdFields[1].querySelector("input").dataset.toolAdapterField = "timeout_seconds";
+    if (cmdFields[2]) cmdFields[2].querySelector("input").dataset.toolAdapterField = "max_output_bytes";
+    const httpFields = card.querySelectorAll('[data-adapter-group="http.fetch"] .form-field');
+    if (httpFields[1]) httpFields[1].querySelector("input").dataset.toolAdapterField = "timeout_seconds";
+    if (httpFields[2]) httpFields[2].querySelector("input").dataset.toolAdapterField = "max_output_bytes";
+    const fsFields = card.querySelectorAll('[data-adapter-group="fs"] .form-field');
+    if (fsFields[0]) fsFields[0].querySelector("input").dataset.toolAdapterField = "max_file_bytes";
+    toggleToolAdapterGroups(card, adapter);
+    return card;
+  });
+  el.toolsList.replaceChildren(...cards);
+  setFormDisabled();
+}
+
+function collectEditorDoc() {
+  if (!state.editor.doc) return { error: "No config is loaded." };
+  syncStaticFieldsToDoc();
+  const doc = cloneDoc(state.editor.doc);
+  const raw = el.demoTurnsInput.value.trim();
+  if (!raw) {
+    doc.model.demo_turns = [];
   } else {
-    el.toolList.replaceChildren(h("li", { class: "expected-empty", text: "This scenario exposes no tools." }));
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { error: `demo_turns is not valid JSON: ${err.message}` };
+    }
+    if (!Array.isArray(parsed)) return { error: "demo_turns must be a JSON array." };
+    doc.model.demo_turns = parsed;
   }
+  return { doc };
+}
 
-  const expected = Array.isArray(s.expected) ? s.expected.filter((x) => x !== null && x !== undefined && String(x).trim() !== "") : [];
-  if (expected.length) {
-    el.expectedList.replaceChildren(...expected.map((item) => h("li", { text: str(item) })));
-  } else {
-    el.expectedList.replaceChildren(h("li", { class: "expected-empty", text: "No scripted outcome — watch the wire." }));
+function localConfigError(doc) {
+  if (!doc || typeof doc !== "object") return "Config is empty.";
+  if (!CONFIG_ID_RE.test(doc.id || "")) {
+    return "Config ID must start with a lowercase letter or digit and use only lowercase letters, digits, or hyphens (max 64).";
   }
-
-  const limits = s.limits && typeof s.limits === "object" ? s.limits : {};
-  const wall = numOrNull(limits.max_wall_seconds);
-  const limitRows = [
-    ["Turns", limits.max_turns !== undefined ? formatInt(limits.max_turns) : "—"],
-    ["Tool calls", limits.max_tool_calls !== undefined ? formatInt(limits.max_tool_calls) : "—"],
-    ["Tokens", limits.max_total_tokens !== undefined ? formatInt(limits.max_total_tokens) : "—"],
-    ["Allowance", limits.max_allowance_usd !== undefined ? formatUSD(limits.max_allowance_usd) : "—"],
-    ["Wall", wall !== null ? `${formatInt(wall)} s` : "—"],
-  ];
-  el.limitsList.replaceChildren(
-    ...limitRows.map(([label, value]) =>
-      h("div", { class: "limit-row" }, h("dt", { text: label }), h("dd", { text: value }))
-    )
-  );
-
-  renderRunControls();
+  if (!state.editor.readonly && !(state.editor.existsInLibrary && doc.id === state.editor.loadedId) && summaryById(doc.id)) {
+    return `ID ${doc.id} is already used by a starter template or saved config; choose another id.`;
+  }
+  if (!str(doc.task).trim()) return "Add a task so the harness knows what to ask the model.";
+  return "";
 }
 
 function runHintText() {
@@ -1334,33 +1651,47 @@ function runHintText() {
       ? "Stop requested. Waiting for the harness to finish the run."
       : "Editing and history are locked until the run finishes or is canceled.";
   }
-  const s = selectedScenario();
-  if (!s) return "Select a scenario to run.";
+  if (!currentDoc()) return "Select or create a config to run.";
   if (state.healthLoading && !state.health) return "Checking health and rodentd…";
   if (!state.health) {
     return state.healthError
-      ? "The playground API is unreachable. Retry the connection."
+      ? "The workbench API is unreachable. Retry the connection."
       : "Health check unavailable. Retry health.";
   }
   if (!daemonReachable()) return "rodentd is unreachable. Start it, then retry health.";
-  const avail = modeAvailability(s);
+  if (state.editor.validationPending) return "Checking the current config…";
+  const v = state.editor.validation;
+  if (!v) return "Checking the current config…";
+  if (!v.valid) return "Fix the config issues above before running.";
+  const avail = validationAvailability();
   if (!avail[state.mode]) {
-    if (state.mode === "live") return `Live is unavailable: ${liveUnavailableReason(s)}.`;
-    return s.demo_available === true ? "Demo mode is disabled by the server." : "This scenario has no scripted demo turns.";
+    if (state.mode === "live") return `Live is unavailable: ${modeUnavailableReason("live")}.`;
+    return `Demo is unavailable: ${modeUnavailableReason("demo")}.`;
   }
   if (state.mode === "live") return "Live run — your API key stays on the server.";
   return "Demo run — scripted turns, no API key or model cost.";
 }
 
-function renderRunControls() {
-  const s = selectedScenario();
-  const avail = modeAvailability(s);
-  const locked = controlsLocked() || state.authRequired;
+function renderRunBar() {
+  const doc = currentDoc();
+  const avail = validationAvailability();
+  const auth = state.authRequired;
+  const locked = controlsLocked() || auth || !doc || state.editor.loading || state.editor.saving;
   const pending = state.runActionPending;
   const active = !!state.activeRunId;
-  const reachable = daemonReachable();
-  const canRun = !state.authRequired && !!s && reachable && avail[state.mode] && !active && !pending;
+  const validating = state.editor.validationPending;
+  const v = state.editor.validation;
 
+  for (const [mode, button] of [["demo", el.modeDemo], ["live", el.modeLive]]) {
+    const enabled = !!avail[mode] && !locked && !pending && !validating;
+    button.disabled = !enabled;
+    button.classList.toggle("is-active", state.mode === mode);
+    button.setAttribute("aria-pressed", state.mode === mode ? "true" : "false");
+    button.title = avail[mode] ? "" : `Unavailable: ${modeUnavailableReason(mode)}.`;
+  }
+
+  const reachable = daemonReachable();
+  const canRun = !!(doc && !auth && !locked && !pending && !active && !validating && v && v.valid && avail[state.mode] && reachable);
   el.runButton.disabled = !canRun;
   el.runButton.classList.toggle("is-live", state.mode === "live");
   el.runButtonLabel.textContent = pending ? "Starting run…" : `Run ${state.mode}`;
@@ -1368,10 +1699,7 @@ function renderRunControls() {
   else el.runButton.removeAttribute("aria-busy");
   el.runButton.title = canRun ? "" : runHintText();
 
-  el.resetTask.disabled = locked || !s;
-  el.taskInput.disabled = locked || !s;
-
-  const showCancel = active && !state.authRequired;
+  const showCancel = active && !auth;
   el.cancelButton.hidden = !showCancel;
   if (showCancel) {
     const stopping = state.cancelPending || !!(state.viewedRun && state.viewedRun.cancel_requested);
@@ -1382,17 +1710,11 @@ function renderRunControls() {
   el.runHint.textContent = runHintText();
 
   const err = state.runActionError;
-  if (err && !state.authRequired) {
+  if (err && !auth) {
     el.runActionError.hidden = false;
     el.runActionError.replaceChildren(
       icon("alert"),
-      h(
-        "div",
-        { class: "inline-alert-body" },
-        h("strong", { text: err.title || "Run request failed" }),
-        ": ",
-        h("span", { text: err.message || "" })
-      )
+      h("div", { class: "inline-alert-body" }, h("strong", { text: err.title || "Run request failed" }), ": ", h("span", { text: err.message || "" }))
     );
   } else {
     el.runActionError.hidden = true;
@@ -1400,11 +1722,1046 @@ function renderRunControls() {
   }
 }
 
+function renderKeyStatus() {
+  const v = state.editor.validation;
+  const doc = currentDoc();
+  el.modelKeyStatus.className = "key-status";
+  if (!doc || !v || !v.valid) {
+    el.modelKeyStatus.textContent = "";
+    return;
+  }
+  if (v.provider === "demo") {
+    el.modelKeyStatus.textContent = "Demo provider · scripted turns only";
+    return;
+  }
+  if (v.key && v.key.available) {
+    el.modelKeyStatus.classList.add("is-ok");
+    el.modelKeyStatus.textContent = `Live key ready · ${v.key.source || "server key"}`;
+    return;
+  }
+  el.modelKeyStatus.classList.add("is-warn");
+  const raw = v.key && v.key.error ? oneLine(v.key.error) : "";
+  const env = doc.model && doc.model.api_key_env ? str(doc.model.api_key_env) : DEFAULT_KEY_ENV;
+  if (!raw || raw.includes("API key not available")) {
+    el.modelKeyStatus.textContent = `Live key not set · add ~/.config/rodent/opencode.key (0600) or set $${env}`;
+  } else {
+    el.modelKeyStatus.textContent = `Live key problem · ${raw}`;
+  }
+}
+
+function renderValidation() {
+  const ed = state.editor;
+  const doc = currentDoc();
+  if (!doc) {
+    el.configValidation.hidden = true;
+    el.configValidation.replaceChildren();
+    return;
+  }
+  let tone = "";
+  let text = "";
+  let iconName = "info";
+  if (ed.notice) {
+    tone = "inline-alert inline-alert-warn";
+    text = ed.notice;
+    iconName = "alert";
+  } else if (ed.parseError) {
+    tone = "inline-alert inline-alert-danger";
+    text = `Config error: ${ed.parseError}`;
+    iconName = "alert";
+  } else if (ed.validation && !ed.validation.valid) {
+    tone = "inline-alert inline-alert-danger";
+    text = `Config error: ${ed.validation.error || "invalid config"}`;
+    iconName = "alert";
+  } else if (ed.flash) {
+    tone = "inline-alert inline-alert-ok";
+    text = ed.flash;
+    iconName = "check";
+  } else if (ed.validationPending) {
+    tone = "inline-alert inline-alert-info";
+    text = "Checking config…";
+    iconName = "info";
+  } else if (ed.validation && ed.validation.valid) {
+    const v = ed.validation;
+    const bits = [];
+    if (v.demo_available) bits.push("Demo ready");
+    if (v.live_available) bits.push("Live ready");
+    if (v.provider === "openai" && !v.live_available) bits.push("live key not set");
+    if (v.provider === "demo") bits.push("demo provider");
+    const count = Array.isArray(doc.tools) ? doc.tools.length : 0;
+    text = `Config valid${bits.length ? ` · ${bits.join(" · ")}` : ""} · ${count} tool${count === 1 ? "" : "s"}`;
+    tone = "inline-alert inline-alert-ok";
+    iconName = "check";
+  } else {
+    el.configValidation.hidden = true;
+    el.configValidation.replaceChildren();
+    return;
+  }
+  el.configValidation.className = tone;
+  el.configValidation.hidden = false;
+  el.configValidation.replaceChildren(icon(iconName), h("span", { text }));
+}
+
+function renderEditorHeader() {
+  const ed = state.editor;
+  const doc = currentDoc();
+  if (!doc) return;
+  const sourceLabel = ed.source === "template" ? "Template" : ed.source === "draft" ? "Draft" : "Library";
+  el.configSourceTag.className = `source-tag is-${ed.source}`;
+  el.configSourceTag.textContent = sourceLabel;
+  el.configDirtyTag.hidden = !(ed.dirty && !ed.readonly);
+  const title = ed.source === "template" && ed.templateSummary && ed.templateSummary.title ? ed.templateSummary.title : doc.id || "Untitled config";
+  el.configTitle.textContent = title;
+  let subtitle = "";
+  if (ed.source === "template" && ed.templateSummary) {
+    subtitle = ed.templateSummary.blurb || "Starter template";
+  } else if (ed.source === "draft") {
+    subtitle = "Draft — run it inline or save it to the config library.";
+  } else {
+    subtitle = `Saved in ${state.configRoot}${doc.workspace ? ` · workspace ${doc.workspace}` : " · no workspace"}`;
+  }
+  el.configSubtitle.textContent = subtitle;
+  el.configSubtitle.hidden = !subtitle;
+  el.workspaceRootHint.textContent = state.workspaceRoot || ".";
+
+  el.templateBanner.hidden = !(ed.source === "template" && ed.readonly);
+  if (!el.templateBanner.hidden) {
+    const lesson = ed.templateSummary && ed.templateSummary.lesson ? ed.templateSummary.lesson : "";
+    el.templateLesson.textContent = lesson ? `Lesson: ${lesson}` : "";
+    const expected = ed.templateSummary && Array.isArray(ed.templateSummary.expected) ? ed.templateSummary.expected : [];
+    el.templateLesson.title = expected.length ? `Expected: ${expected.join(" · ")}` : "";
+  }
+
+  const locked = controlsLocked() || state.authRequired || ed.saving || ed.loading;
+  const ro = ed.readonly;
+  el.saveConfig.hidden = ro;
+  el.saveConfig.disabled = locked || ro || (!ed.dirty && ed.existsInLibrary);
+  el.saveConfig.textContent = "";
+  el.saveConfig.appendChild(icon("save"));
+  el.saveConfig.appendChild(h("span", { text: ed.saving ? "Saving…" : "Save" }));
+
+  el.revertConfig.disabled = locked || ro || !ed.dirty;
+  el.duplicateConfig.hidden = ed.source === "template" && ro;
+  el.duplicateConfig.disabled = locked;
+  el.exportConfig.disabled = locked;
+  el.deleteConfig.hidden = !ed.existsInLibrary;
+  el.deleteConfig.disabled = locked;
+
+  el.deleteConfirm.hidden = !(ed.existsInLibrary && ed.deleteConfirm);
+  if (!el.deleteConfirm.hidden) {
+    el.deleteConfirmText.textContent = `This removes ${doc.id}.json from ${state.configRoot}. This cannot be undone.`;
+    el.confirmDelete.disabled = locked;
+    el.cancelDelete.disabled = ed.saving;
+  }
+  el.duplicateTemplateBtn.disabled = locked;
+  el.templateBanner.querySelector("button").disabled = locked;
+}
+
+function renderEditor() {
+  const ed = state.editor;
+  const hasDoc = !!ed.doc;
+  if (ed.loading && !hasDoc) {
+    el.editorLoading.hidden = false;
+    el.editorLoading.querySelector(".state-title").textContent = "Loading config";
+    el.editorLoading.querySelector(".state-text").textContent = "Reading the config document…";
+    el.editorBody.hidden = true;
+    el.editorEmpty.hidden = true;
+    return;
+  }
+  if (!hasDoc) {
+    if (state.configsLoading) {
+      el.editorLoading.hidden = false;
+      el.editorBody.hidden = true;
+      el.editorEmpty.hidden = true;
+      return;
+    }
+    el.editorLoading.hidden = true;
+    el.editorBody.hidden = true;
+    el.editorEmpty.hidden = false;
+    if (state.configsError) {
+      el.editorEmpty.className = "brief-state is-block";
+      el.editorEmpty.replaceChildren(
+        stateBlock({
+          tone: "error",
+          iconName: "alert",
+          title: "Couldn't load configs",
+          text: errorMessage(state.configsError),
+          actions: [quietButton({ id: "editor-retry", label: "Retry connection", on: retryConnection })],
+        })
+      );
+    } else if (ed.error) {
+      el.editorEmpty.className = "brief-state is-block";
+      const failedId = ed.loadedId || state.selectedConfigId;
+      el.editorEmpty.replaceChildren(
+        stateBlock({
+          tone: "error",
+          iconName: "alert",
+          title: "Could not open config",
+          text: errorMessage(ed.error),
+          actions: [
+            ...(failedId
+              ? [quietButton({ label: "Retry", iconName: "refresh", on: () => loadConfig(failedId) })]
+              : []),
+            quietButton({ label: "New config", iconName: "plus", on: () => startNewConfig() }),
+          ],
+        })
+      );
+    } else if (!state.library.length && !state.templates.length) {
+      el.editorEmpty.className = "brief-state is-block";
+      el.editorEmpty.replaceChildren(
+        stateBlock({
+          tone: "warn",
+          iconName: "folder",
+          title: "No configs found",
+          text: `No saved configs exist in ${state.configRoot} and no starter templates were loaded. Create a new config to begin.`,
+          actions: [quietButton({ label: "New config", iconName: "plus", on: () => startNewConfig() })],
+        })
+      );
+    } else {
+      el.editorEmpty.className = "brief-state is-block";
+      el.editorEmpty.replaceChildren(
+        stateBlock({
+          title: "Select a config",
+          text: "Choose a saved config or starter template from the sidebar.",
+        })
+      );
+    }
+    return;
+  }
+  el.editorLoading.hidden = true;
+  el.editorEmpty.hidden = true;
+  el.editorBody.hidden = false;
+  renderEditorHeader();
+  renderValidation();
+  renderKeyStatus();
+  renderRunBar();
+  setFormDisabled();
+}
+
 function renderSidebarAll() {
-  renderScenarioList();
-  renderProvider();
+  renderSidebarLists();
   renderSidebarStatus();
 }
+
+async function validateEditor() {
+  if (!state.editor.doc) return { valid: false, error: "No config loaded." };
+  const seq = ++state.editor.validationSeq;
+  state.editor.validationPending = true;
+  state.editor.parseError = "";
+  const collected = collectEditorDoc();
+  if (collected.error) {
+    state.editor.validationPending = false;
+    state.editor.parseError = collected.error;
+    state.editor.validation = { valid: false, error: collected.error };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    return state.editor.validation;
+  }
+  const doc = collected.doc;
+  const local = localConfigError(doc);
+  if (local) {
+    state.editor.validationPending = false;
+    state.editor.validation = { valid: false, error: local };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    return state.editor.validation;
+  }
+  state.editor.doc = doc;
+  renderRunBar();
+  try {
+    const res = await api("/configs/validate", { method: "POST", body: { config: doc } });
+    if (state.authRequired) return { valid: false, error: "unauthorized" };
+    if (seq !== state.editor.validationSeq) return state.editor.validation || res;
+    state.editor.validation = res;
+    state.editor.validationPending = false;
+    if (res && res.valid) {
+      state.mode = resolveModeForValidation(state.mode);
+    }
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    renderSidebarLists();
+    updateDocumentTitle();
+    renderTopbar();
+    return res;
+  } catch (err) {
+    if (isUnauthorized(err)) return { valid: false, error: "unauthorized" };
+    if (seq !== state.editor.validationSeq) return state.editor.validation || { valid: false, error: errorMessage(err) };
+    state.editor.validationPending = false;
+    state.editor.validation = { valid: false, error: errorMessage(err) };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    return state.editor.validation;
+  }
+}
+
+let validationTimer = null;
+function scheduleValidation() {
+  if (validationTimer) window.clearTimeout(validationTimer);
+  validationTimer = window.setTimeout(() => {
+    validationTimer = null;
+    validateEditor();
+  }, 320);
+}
+
+function markDirty() {
+  if (state.editor.readonly) return;
+  state.editor.dirty = true;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.deleteConfirm = false;
+  renderEditorHeader();
+  renderValidation();
+  renderRunBar();
+  scheduleValidation();
+}
+
+function onStaticFieldChanged(event) {
+  if (!state.editor.doc) return;
+  const idChanged = event && event.target === el.configIdInput;
+  const previousId = state.editor.doc.id;
+  syncStaticFieldsToDoc();
+  if (idChanged) {
+    state.selectedConfigId = state.editor.doc.id || null;
+    if (state.editor.source === "draft") renderSidebarLists();
+  }
+  markDirty();
+  if (idChanged && previousId !== state.editor.doc.id) {
+    updateDocumentTitle();
+    renderTopbar();
+  }
+}
+
+function bindStaticEditorFields() {
+  const textFields = [
+    el.configIdInput, el.agentInput, el.taskInput, el.promptInput, el.modelIdInput,
+    el.modelBaseUrlInput, el.modelKeyEnvInput, el.modelMaxTokensInput, el.modelTemperatureInput,
+    el.modelTimeoutInput, el.modelMaxRetriesInput, el.limitTurns, el.limitToolCalls, el.limitTokens,
+    el.limitAllowance, el.limitWall, el.workspaceInput, el.userAgentInput,
+  ];
+  for (const field of textFields) {
+    if (!field) continue;
+    field.addEventListener("input", onStaticFieldChanged);
+  }
+  el.denialSelect.addEventListener("change", onStaticFieldChanged);
+  el.modelProviderSelect.addEventListener("change", onStaticFieldChanged);
+  el.ephemeralCheckbox.addEventListener("change", onStaticFieldChanged);
+  el.demoTurnsInput.addEventListener("input", () => {
+    if (!state.editor.doc) return;
+    state.editor.parseError = "";
+    markDirty();
+  });
+}
+
+function bindToolEditorEvents() {
+  el.addToolButton.addEventListener("click", () => {
+    if (editorInputsLocked() || state.editor.readonly || !state.editor.doc) return;
+    const doc = state.editor.doc;
+    if (!Array.isArray(doc.tools)) doc.tools = [];
+    const names = new Set(doc.tools.map((t) => str(t.name)));
+    let n = doc.tools.length + 1;
+    let name = `tool_${n}`;
+    while (names.has(name)) name = `tool_${++n}`;
+    doc.tools.push({
+      name,
+      service: "web.search.atlas.rodent",
+      adapter: "synthetic",
+      description: "Search the synthetic public index. Args: {\"input\": \"query text\"}.",
+      reply: "synthetic result for {input}",
+    });
+    renderTools();
+    markDirty();
+    const cards = el.toolsList.querySelectorAll(".tool-editor");
+    const last = cards[cards.length - 1];
+    const nameInput = last && last.querySelector('[data-tool-field="name"]');
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+  });
+
+  el.toolsList.addEventListener("input", (event) => {
+    const target = event.target;
+    if (!target || !state.editor.doc || state.editor.readonly) return;
+    const card = target.closest ? target.closest(".tool-editor") : null;
+    if (!card) return;
+    const index = Number(card.dataset.toolIndex);
+    const tool = state.editor.doc.tools && state.editor.doc.tools[index];
+    if (!tool) return;
+    if (target.dataset && target.dataset.toolField) {
+      const field = target.dataset.toolField;
+      tool[field] = field === "adapter" ? target.value : target.value;
+      if (field === "adapter") toggleToolAdapterGroups(card, target.value);
+    } else if (target.dataset && target.dataset.toolAdapterField) {
+      const field = target.dataset.toolAdapterField;
+      if (field === "allow_private") tool.allow_private = !!target.checked;
+      else if (field === "allowed_programs" || field === "allowed_hosts") {
+        tool[field] = target.value.split(",").map((x) => x.trim()).filter(Boolean);
+      } else if (field === "timeout_seconds" || field === "max_output_bytes" || field === "max_file_bytes") {
+        const n = Number(target.value);
+        if (target.value.trim() === "") delete tool[field];
+        else if (Number.isFinite(n)) tool[field] = n;
+      } else {
+        tool[field] = target.value;
+      }
+    }
+    markDirty();
+  });
+
+  el.toolsList.addEventListener("change", (event) => {
+    const target = event.target;
+    if (!target || !state.editor.doc || state.editor.readonly) return;
+    const card = target.closest ? target.closest(".tool-editor") : null;
+    if (!card) return;
+    const index = Number(card.dataset.toolIndex);
+    const tool = state.editor.doc.tools && state.editor.doc.tools[index];
+    if (!tool) return;
+    if (target.dataset && target.dataset.toolField === "adapter") {
+      tool.adapter = target.value;
+      toggleToolAdapterGroups(card, target.value);
+      markDirty();
+    } else if (target.dataset && target.dataset.toolAdapterField === "allow_private") {
+      tool.allow_private = !!target.checked;
+      markDirty();
+    }
+  });
+
+  el.toolsList.addEventListener("click", (event) => {
+    const target = event.target && event.target.closest ? event.target.closest("[data-tool-remove]") : null;
+    if (!target) return;
+    if (editorInputsLocked() || state.editor.readonly || !state.editor.doc) return;
+    const index = Number(target.dataset.toolRemove);
+    if (!Array.isArray(state.editor.doc.tools) || !Number.isInteger(index)) return;
+    state.editor.doc.tools.splice(index, 1);
+    renderTools();
+    markDirty();
+  });
+}
+
+/* --- workbench actions & loading --- */
+
+function guardLeaveEditing() {
+  if (state.editor.dirty && !state.editor.readonly && state.editor.doc) {
+    state.editor.notice = "Save or revert the current config before switching (or use Duplicate to keep a copy).";
+    renderValidation();
+    return false;
+  }
+  return true;
+}
+
+async function loadConfig(id, opts = {}) {
+  if (!id) return;
+  if (opts.skipGuard !== true && state.selectedConfigId !== id && !guardLeaveEditing()) return;
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  state.editor.loading = true;
+  state.editor.error = null;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.loadedId = id;
+  state.selectedConfigId = id;
+  state.editor.validationSeq++;
+  state.editor.validation = null;
+  state.editor.validationPending = false;
+  renderEditor();
+  renderSidebarLists();
+  try {
+    const data = await api(`/configs/${encodeURIComponent(id)}`);
+    if (state.authRequired) return;
+    const summary = data && data.summary && typeof data.summary === "object" ? data.summary : null;
+    const rawDoc = data && data.config && typeof data.config === "object" ? data.config : null;
+    if (!rawDoc) throw new ApiError(502, "bad_response", "The server returned no config document.");
+    const doc = cloneDoc(rawDoc);
+    doc.id = summary && summary.id ? str(summary.id) : str(id);
+    if (!Array.isArray(doc.tools)) doc.tools = [];
+    if (!doc.model || typeof doc.model !== "object") doc.model = {};
+    if (!Array.isArray(doc.model.demo_turns)) doc.model.demo_turns = [];
+    if (!doc.limits || typeof doc.limits !== "object") doc.limits = {};
+    const readonly = !!(data && data.readonly) || (summary && summary.source === "template");
+    const source = readonly ? "template" : "library";
+    state.editor.doc = doc;
+    state.editor.baseDoc = null;
+    state.editor.source = source;
+    state.editor.readonly = readonly;
+    state.editor.existsInLibrary = !readonly;
+    state.editor.templateSummary = readonly ? summary : null;
+    state.editor.dirty = false;
+    state.editor.deleteConfirm = false;
+    state.editor.saving = false;
+    state.editor.loading = false;
+    state.editor.error = null;
+    state.editor.flash = "";
+    state.editor.validation = null;
+    state.editor.validationPending = false;
+    applyDocToForm();
+    state.mode = resolveModeForValidation(state.mode);
+    renderSidebarAll();
+    renderEditor();
+    updateDocumentTitle();
+    renderTopbar();
+    renderNotices();
+    if (state.reachData) renderReach();
+    if (opts.focusSidebar) focusSelectedConfigButton();
+    validateEditor();
+  } catch (err) {
+    if (isUnauthorized(err)) return;
+    state.editor.loading = false;
+    state.editor.error = err;
+    state.editor.doc = null;
+    state.editor.baseDoc = null;
+    state.editor.validation = null;
+    state.editor.validationPending = false;
+    state.editor.loadedId = id;
+    renderSidebarAll();
+    renderEditor();
+    renderTopbar();
+  }
+}
+
+function selectConfig(id, source) {
+  if (controlsLocked() || state.authRequired || state.editor.loading || state.editor.saving) return;
+  if (state.editor.doc && state.selectedConfigId === id) return;
+  loadConfig(id, { focusSidebar: true });
+}
+
+function defaultSelectionId() {
+  if (state.library.length) return state.library[0].id;
+  if (state.templates.length) return state.templates[0].id;
+  return null;
+}
+
+async function refreshConfigLists() {
+  try {
+    const data = await api("/configs");
+    if (state.authRequired) return false;
+    const library = Array.isArray(data.configs) ? data.configs.filter((x) => x && typeof x === "object") : [];
+    const templates = Array.isArray(data.templates) ? data.templates.filter((x) => x && typeof x === "object") : [];
+    state.library = library;
+    state.templates = templates;
+    state.configRoot = data.config_root ? str(data.config_root) : state.configRoot;
+    state.workspaceRoot = data.workspace_root ? str(data.workspace_root) : state.workspaceRoot;
+    state.libraryWarnings = Array.isArray(data.warnings) ? data.warnings.map((w) => str(w)) : [];
+    state.configsLoading = false;
+    state.configsError = null;
+    return true;
+  } catch (err) {
+    if (isUnauthorized(err)) return false;
+    state.configsLoading = false;
+    state.configsError = err;
+    return false;
+  }
+}
+
+async function loadConfigs() {
+  state.configsLoading = true;
+  state.configsError = null;
+  if (!state.library.length && !state.templates.length && !state.editor.doc) {
+    renderSidebarLists();
+    renderEditor();
+  }
+  const ok = await refreshConfigLists();
+  if (state.authRequired) return false;
+  if (ok) {
+    const keep = state.selectedConfigId && summaryById(state.selectedConfigId);
+    if (!state.editor.doc || (!keep && state.editor.source !== "draft")) {
+      const id = defaultSelectionId();
+      if (id) {
+        await loadConfig(id, { skipGuard: true });
+      } else {
+        state.selectedConfigId = null;
+        state.editor.doc = null;
+        renderSidebarAll();
+        renderEditor();
+      }
+    } else if (state.editor.doc && state.editor.source !== "draft") {
+      // Re-open the selected config if its summary still exists; preserve an
+      // existing clean editor doc when possible.
+      if (state.selectedConfigId && state.editor.loadedId === state.selectedConfigId && !state.editor.error) {
+        renderSidebarAll();
+        renderEditor();
+      } else {
+        await loadConfig(state.selectedConfigId, { skipGuard: true });
+      }
+    }
+  }
+  renderSidebarAll();
+  renderEditor();
+  renderTopbar();
+  renderNotices();
+  return ok;
+}
+
+function startNewConfig() {
+  if (controlsLocked() || state.authRequired || state.editor.loading || state.editor.saving) return;
+  if (!guardLeaveEditing()) return;
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  const doc = newConfigDocument();
+  doc.id = uniqueDraftId("custom-agent");
+  state.editor.doc = doc;
+  state.editor.baseDoc = cloneDoc(doc);
+  state.editor.source = "draft";
+  state.editor.readonly = false;
+  state.editor.existsInLibrary = false;
+  state.editor.templateSummary = null;
+  state.editor.dirty = true;
+  state.editor.deleteConfirm = false;
+  state.editor.loading = false;
+  state.editor.error = null;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.validation = null;
+  state.editor.validationPending = false;
+  state.editor.loadedId = null;
+  state.editor.validationSeq++;
+  state.selectedConfigId = doc.id;
+  state.runActionError = null;
+  applyDocToForm();
+  renderSidebarAll();
+  renderEditor();
+  updateDocumentTitle();
+  renderTopbar();
+  el.configIdInput.focus();
+  el.configIdInput.select();
+  validateEditor();
+}
+
+function duplicateCurrentDoc() {
+  const collected = collectEditorDoc();
+  if (collected.error) {
+    state.editor.parseError = collected.error;
+    renderValidation();
+    renderRunBar();
+    return;
+  }
+  const copy = cloneDoc(collected.doc);
+  const base = copy.id ? `${copy.id}-copy` : "custom-agent";
+  copy.id = uniqueDraftId(base);
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  state.editor.doc = copy;
+  state.editor.baseDoc = cloneDoc(copy);
+  state.editor.source = "draft";
+  state.editor.readonly = false;
+  state.editor.existsInLibrary = false;
+  state.editor.templateSummary = null;
+  state.editor.dirty = true;
+  state.editor.deleteConfirm = false;
+  state.editor.loading = false;
+  state.editor.error = null;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.validation = null;
+  state.editor.validationPending = false;
+  state.editor.loadedId = null;
+  state.editor.validationSeq++;
+  state.selectedConfigId = copy.id;
+  state.runActionError = null;
+  applyDocToForm();
+  renderSidebarAll();
+  renderEditor();
+  updateDocumentTitle();
+  renderTopbar();
+  el.configIdInput.focus();
+  el.configIdInput.select();
+  validateEditor();
+}
+
+function duplicateCurrent() {
+  if (controlsLocked() || state.authRequired || state.editor.loading || state.editor.saving) return;
+  duplicateCurrentDoc();
+}
+
+function revertCurrent() {
+  if (state.editor.readonly || controlsLocked() || state.authRequired || state.editor.loading || state.editor.saving) return;
+  if (!state.editor.doc) return;
+  if (!state.editor.dirty && state.editor.loadedId) return;
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  if (state.editor.loadedId) {
+    loadConfig(state.editor.loadedId, { skipGuard: true });
+    return;
+  }
+  // Unsaved draft: restore the draft baseline (new config, duplicate, or import).
+  const doc = state.editor.baseDoc ? cloneDoc(state.editor.baseDoc) : cloneDoc(newConfigDocument());
+  if (!doc.id) doc.id = uniqueDraftId("custom-agent");
+  state.editor.doc = doc;
+  state.editor.dirty = false;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.deleteConfirm = false;
+  state.editor.validation = null;
+  state.editor.validationPending = false;
+  state.editor.validationSeq++;
+  state.selectedConfigId = doc.id;
+  applyDocToForm();
+  renderSidebarAll();
+  renderEditor();
+  validateEditor();
+}
+
+function showFlash(text, kind = "ok") {
+  state.editor.flash = text;
+  state.editor.flashKind = kind;
+  state.editor.notice = "";
+  renderValidation();
+  const flashText = text;
+  window.setTimeout(() => {
+    if (state.editor.flash === flashText) {
+      state.editor.flash = "";
+      renderValidation();
+    }
+  }, 3200);
+}
+
+async function saveCurrent() {
+  if (state.authRequired || controlsLocked() || state.editor.readonly || state.editor.saving || !state.editor.doc) return null;
+  const collected = collectEditorDoc();
+  if (collected.error) {
+    state.editor.parseError = collected.error;
+    state.editor.validation = { valid: false, error: collected.error };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    return null;
+  }
+  const doc = collected.doc;
+  const local = localConfigError(doc);
+  if (local) {
+    state.editor.notice = "";
+    state.editor.validation = { valid: false, error: local };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+    return null;
+  }
+  state.editor.saving = true;
+  state.editor.deleteConfirm = false;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  renderEditorHeader();
+  renderRunBar();
+  setFormDisabled();
+  try {
+    const path = state.editor.existsInLibrary ? `/configs/${encodeURIComponent(doc.id)}` : "/configs";
+    const method = state.editor.existsInLibrary ? "PUT" : "POST";
+    const data = await api(path, { method, body: { config: doc } });
+    if (state.authRequired) return null;
+    const savedRaw = data && data.config && typeof data.config === "object" ? data.config : doc;
+    const saved = cloneDoc(savedRaw);
+    saved.id = data && data.summary && data.summary.id ? str(data.summary.id) : str(saved.id || doc.id);
+    if (!Array.isArray(saved.tools)) saved.tools = [];
+    if (!saved.model || typeof saved.model !== "object") saved.model = {};
+    if (!Array.isArray(saved.model.demo_turns)) saved.model.demo_turns = [];
+    if (!saved.limits || typeof saved.limits !== "object") saved.limits = {};
+    state.editor.doc = saved;
+    state.editor.baseDoc = null;
+    state.editor.source = "library";
+    state.editor.readonly = false;
+    state.editor.existsInLibrary = true;
+    state.editor.templateSummary = null;
+    state.editor.dirty = false;
+    state.editor.loadedId = saved.id;
+    state.editor.saving = false;
+    state.editor.validationPending = false;
+    state.editor.parseError = "";
+    state.selectedConfigId = saved.id;
+    applyDocToForm();
+    await refreshConfigLists();
+    renderSidebarAll();
+    renderEditor();
+    updateDocumentTitle();
+    renderTopbar();
+    showFlash(`Saved ${saved.id}.json in ${state.configRoot}.`);
+    await validateEditor();
+    return saved;
+  } catch (err) {
+    state.editor.saving = false;
+    if (isUnauthorized(err)) return null;
+    applyDocToForm();
+    const message = errorMessage(err);
+    state.editor.validation = { valid: false, error: message };
+    if (err instanceof ApiError && (err.type === "config_exists" || err.type === "invalid_config" || err.type === "config_not_found")) {
+      state.editor.notice = message;
+      renderEditorHeader();
+      renderValidation();
+      renderKeyStatus();
+      renderRunBar();
+      renderSidebarLists();
+    } else {
+      renderEditorHeader();
+      renderValidation();
+      renderKeyStatus();
+      renderRunBar();
+      renderSidebarLists();
+    }
+    return null;
+  }
+}
+
+async function deleteCurrentConfirmed() {
+  if (!state.editor.existsInLibrary || state.editor.readonly || controlsLocked() || state.authRequired || state.editor.saving || !state.editor.doc) return;
+  const id = state.editor.doc.id;
+  state.editor.saving = true;
+  renderEditorHeader();
+  try {
+    await api(`/configs/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (state.authRequired) return;
+    state.editor.saving = false;
+    state.editor.deleteConfirm = false;
+    state.editor.dirty = false;
+    state.editor.doc = null;
+    state.editor.baseDoc = null;
+    state.editor.loadedId = null;
+    state.editor.validation = null;
+    state.editor.validationSeq++;
+    if (validationTimer) {
+      window.clearTimeout(validationTimer);
+      validationTimer = null;
+    }
+    state.selectedConfigId = null;
+    await refreshConfigLists();
+    const nextId = defaultSelectionId();
+    renderSidebarAll();
+    if (nextId) {
+      await loadConfig(nextId, { skipGuard: true });
+    } else {
+      renderEditor();
+    }
+    renderTopbar();
+    renderNotices();
+    showFlash(`Deleted ${id}.json.`);
+  } catch (err) {
+    state.editor.saving = false;
+    if (isUnauthorized(err)) return;
+    state.editor.validation = { valid: false, error: errorMessage(err) };
+    renderEditorHeader();
+    renderValidation();
+    renderRunBar();
+  }
+}
+
+function requestDeleteCurrent() {
+  if (!state.editor.existsInLibrary || state.editor.readonly || controlsLocked() || state.authRequired || state.editor.saving) return;
+  state.editor.deleteConfirm = !state.editor.deleteConfirm;
+  renderEditorHeader();
+}
+
+function triggerDownload(text, filename) {
+  const blob = new Blob([text], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.rel = "noopener";
+  a.className = "clipboard-proxy";
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 2000);
+}
+
+async function exportCurrent() {
+  if (state.authRequired || !state.editor.doc || state.editor.saving) return;
+  const collected = collectEditorDoc();
+  if (collected.error) {
+    state.editor.parseError = collected.error;
+    state.editor.validation = { valid: false, error: collected.error };
+    renderValidation();
+    renderRunBar();
+    return;
+  }
+  const doc = collected.doc;
+  state.editor.saving = true;
+  renderEditorHeader();
+  try {
+    const res = await fetch(`${API_BASE}/configs/export`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Rodent-Request": "1",
+      },
+      body: JSON.stringify({ config: doc }),
+    });
+    if (res.status === 401) {
+      markUnauthorized();
+      return;
+    }
+    if (!res.ok) {
+      let payload = null;
+      try {
+        payload = await res.json();
+      } catch {
+        payload = null;
+      }
+      const env = payload && payload.error ? payload.error : null;
+      throw new ApiError(res.status, env && env.type ? env.type : "http_error", env && env.message ? env.message : `Export failed (HTTP ${res.status}).`);
+    }
+    const text = await res.text();
+    const filename = `${doc.id || "rodent-config"}.json`;
+    triggerDownload(text, filename);
+    state.editor.saving = false;
+    renderEditorHeader();
+    renderRunBar();
+    showFlash(`Exported ${filename}.`);
+  } catch (err) {
+    state.editor.saving = false;
+    if (isUnauthorized(err)) return;
+    state.editor.validation = { valid: false, error: errorMessage(err) };
+    renderEditorHeader();
+    renderValidation();
+    renderKeyStatus();
+    renderRunBar();
+  }
+}
+
+function sanitizeImportedId(name) {
+  const base = str(name || "")
+    .replace(/\.json$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return uniqueDraftId(base || "imported-config");
+}
+
+function importsFileToDoc(parsed, filename) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Imported JSON must be a single config object.");
+  }
+  if (parsed.system_prompt_file) {
+    throw new Error("Imported config uses system_prompt_file; move the prompt inline before importing.");
+  }
+  if (parsed.model && typeof parsed.model === "object" && parsed.model.api_key_file) {
+    throw new Error("Imported config uses model.api_key_file; keys stay server-side. Remove that field and use an env var or ~/.config/rodent/opencode.key.");
+  }
+  const base = newConfigDocument();
+  const doc = cloneDoc(base);
+  const idFromDoc = typeof parsed.id === "string" ? parsed.id.trim() : "";
+  if (idFromDoc && CONFIG_ID_RE.test(idFromDoc)) {
+    doc.id = idFromDoc;
+  } else {
+    doc.id = sanitizeImportedId(filename || "imported-config");
+  }
+  if (doc.id) doc.id = uniqueDraftId(doc.id);
+  if (typeof parsed.agent === "string") doc.agent = parsed.agent;
+  if (typeof parsed.task === "string") doc.task = parsed.task;
+  if (typeof parsed.system_prompt === "string") doc.system_prompt = parsed.system_prompt;
+  if (typeof parsed.workspace === "string") doc.workspace = parsed.workspace;
+  if (typeof parsed.ephemeral_workspace === "boolean") doc.ephemeral_workspace = parsed.ephemeral_workspace;
+  if (typeof parsed.denial_detail === "string") doc.denial_detail = parsed.denial_detail;
+  if (typeof parsed.user_agent === "string") doc.user_agent = parsed.user_agent;
+  if (parsed.model && typeof parsed.model === "object") {
+    const m = parsed.model;
+    for (const key of ["provider", "base_url", "model", "api_key_env"]) {
+      if (typeof m[key] === "string") doc.model[key] = m[key];
+    }
+    for (const key of ["max_tokens", "timeout_seconds"]) {
+      if (typeof m[key] === "number" && Number.isFinite(m[key])) doc.model[key] = m[key];
+    }
+    if (typeof m.temperature === "number" && Number.isFinite(m.temperature)) doc.model.temperature = m.temperature;
+    else if (m.temperature === null) doc.model.temperature = null;
+    if (typeof m.max_retries === "number" && Number.isFinite(m.max_retries)) doc.model.max_retries = m.max_retries;
+    else if (m.max_retries === null) doc.model.max_retries = null;
+    if (Array.isArray(m.demo_turns)) doc.model.demo_turns = cloneDoc(m.demo_turns);
+  }
+  if (Array.isArray(parsed.tools)) doc.tools = cloneDoc(parsed.tools).filter((t) => t && typeof t === "object");
+  if (parsed.limits && typeof parsed.limits === "object") {
+    for (const key of ["max_turns", "max_tool_calls", "max_total_tokens", "max_wall_seconds"]) {
+      if (typeof parsed.limits[key] === "number" && Number.isFinite(parsed.limits[key])) doc.limits[key] = parsed.limits[key];
+    }
+    if (typeof parsed.limits.max_allowance_usd === "number" && Number.isFinite(parsed.limits.max_allowance_usd)) {
+      doc.limits.max_allowance_usd = parsed.limits.max_allowance_usd;
+    }
+  }
+  return doc;
+}
+
+async function handleImportFile(file) {
+  if (!file || controlsLocked() || state.authRequired) return;
+  if (!guardLeaveEditing()) return;
+  let text;
+  try {
+    text = await file.text();
+  } catch (err) {
+    state.editor.parseError = `Could not read ${file.name}: ${err && err.message ? err.message : "unknown error"}`;
+    renderValidation();
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    state.editor.parseError = `Import failed: ${file.name} is not valid JSON (${err.message}).`;
+    renderValidation();
+    return;
+  }
+  let doc;
+  try {
+    doc = importsFileToDoc(parsed, file.name);
+  } catch (err) {
+    state.editor.parseError = `Import failed: ${err.message}`;
+    renderValidation();
+    return;
+  }
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  state.editor.doc = doc;
+  state.editor.baseDoc = cloneDoc(doc);
+  state.editor.source = "draft";
+  state.editor.readonly = false;
+  state.editor.existsInLibrary = false;
+  state.editor.templateSummary = null;
+  state.editor.dirty = true;
+  state.editor.deleteConfirm = false;
+  state.editor.loading = false;
+  state.editor.error = null;
+  state.editor.notice = "";
+  state.editor.parseError = "";
+  state.editor.flash = "";
+  state.editor.validation = null;
+  state.editor.validationPending = false;
+  state.editor.loadedId = null;
+  state.editor.validationSeq++;
+  state.selectedConfigId = doc.id;
+  state.runActionError = null;
+  applyDocToForm();
+  renderSidebarAll();
+  renderEditor();
+  updateDocumentTitle();
+  renderTopbar();
+  showFlash(`Imported ${file.name} as draft ${doc.id}. Save it to keep it in the library.`);
+  validateEditor();
+}
+
+/* End sidebar/editor block */
 
 /* ------------------------------------------------------------------ */
 /* Notices / auth / topbar                                             */
@@ -1423,8 +2780,8 @@ function buildConnectionErrorBanner() {
     h(
       "div",
       { class: "banner-copy" },
-      h("div", { class: "banner-title", text: "Playground API unreachable" }),
-      h("p", { class: "banner-text", text: asSentence(state.healthError || "The local playground server did not answer") }),
+      h("div", { class: "banner-title", text: "Workbench API unreachable" }),
+      h("p", { class: "banner-text", text: asSentence(state.healthError || "The local workbench server did not answer") }),
       h(
         "div",
         { class: "banner-actions" },
@@ -1488,7 +2845,7 @@ function buildDaemonBanner() {
   );
 }
 
-function buildScenariosErrorBanner() {
+function buildConfigsErrorBanner() {
   const busy = state.healthLoading || state.retrying;
   return h(
     "div",
@@ -1497,8 +2854,8 @@ function buildScenariosErrorBanner() {
     h(
       "div",
       { class: "banner-copy" },
-      h("div", { class: "banner-title", text: "Scenarios unavailable" }),
-      h("p", { class: "banner-text", text: asSentence(errorMessage(state.scenariosError)) }),
+      h("div", { class: "banner-title", text: "Config library unavailable" }),
+      h("p", { class: "banner-text", text: asSentence(errorMessage(state.configsError)) }),
       h(
         "div",
         { class: "banner-actions" },
@@ -1521,24 +2878,28 @@ function renderNotices() {
   } else if (state.health && state.health.rodentd && state.health.rodentd.reachable !== true) {
     nodes.push(buildDaemonBanner());
   }
-  if (!state.healthError && state.scenariosError) {
-    nodes.push(buildScenariosErrorBanner());
+  if (!state.healthError && state.configsError) {
+    nodes.push(buildConfigsErrorBanner());
   }
   el.notices.replaceChildren(...nodes);
 }
 
+function runDisplayTitle(run) {
+  if (!run) return "Run";
+  const summary = summaryById(run.scenario_id);
+  return str(run.scenario_title || (summary && summary.title) || run.scenario_id || "Run");
+}
+
 function updateDocumentTitle() {
-  let title = "rodent playground";
+  let title = "rodent harness workbench";
   if (state.authRequired) {
-    title = "Session not authorized · rodent playground";
+    title = "Session not authorized · rodent harness workbench";
   } else if (state.viewedRun) {
     const run = state.viewedRun;
     const meta = runStatusMeta(run, { canceling: state.cancelPending });
-    const scenario = run.scenario_title || (scenarioById(run.scenario_id) && scenarioById(run.scenario_id).title) || run.scenario_id || "Run";
-    title = `${meta.label} · ${scenario} · rodent playground`;
-  } else {
-    const s = selectedScenario();
-    if (s) title = `${s.title || s.id} · rodent playground`;
+    title = `${meta.label} · ${runDisplayTitle(run)} · rodent harness workbench`;
+  } else if (currentDoc()) {
+    title = `${currentConfigTitle()} · rodent harness workbench`;
   }
   document.title = title;
 }
@@ -1552,7 +2913,7 @@ function renderTopbar() {
   el.topbarCancelBtn.hidden = true;
 
   if (state.authRequired) {
-    el.runStateTitle.textContent = "Playground locked";
+    el.runStateTitle.textContent = "Workbench locked";
     el.runStateSub.textContent = "Open the printed link to start a session.";
     updateDocumentTitle();
     return;
@@ -1583,8 +2944,7 @@ function renderTopbar() {
   if (run) {
     const active = state.activeRunId === run.run_id && run.status === "running";
     const meta = runStatusMeta(run, { canceling: state.cancelPending });
-    const sc = scenarioById(run.scenario_id);
-    el.runStateTitle.textContent = run.scenario_title || (sc && sc.title) || run.scenario_id || "Run";
+    el.runStateTitle.textContent = runDisplayTitle(run);
     el.runStateStamp.appendChild(stamp(meta.kind, meta.label, meta.icon, { small: true }));
     if (run.mode) {
       const m = run.mode === "live" ? "live" : "demo";
@@ -1617,25 +2977,26 @@ function renderTopbar() {
     return;
   }
 
-  const s = selectedScenario();
+  const doc = currentDoc();
   if (state.healthError) {
     el.runStateTitle.textContent = "Connection lost";
-    el.runStateSub.textContent = "Playground API unreachable. Retry the connection from the banner above.";
-  } else if (state.scenariosLoading && !state.scenarios.length) {
-    el.runStateTitle.textContent = "Opening bench";
-    el.runStateSub.textContent = "Loading health and scenarios…";
-  } else if (s) {
-    el.runStateTitle.textContent = "Bench idle";
-    el.runStateSub.textContent = `${s.title || s.id} is loaded. Review the brief, then press Run ${state.mode}.`;
+    el.runStateSub.textContent = "Workbench API unreachable. Retry the connection from the banner above.";
+  } else if (state.configsLoading && !doc) {
+    el.runStateTitle.textContent = "Opening workbench";
+    el.runStateSub.textContent = "Loading health and configs…";
+  } else if (doc) {
+    el.runStateTitle.textContent = "Workbench idle";
+    const verb = state.editor.readonly ? "Review" : "Edit";
+    el.runStateSub.textContent = `${currentConfigTitle()} is loaded. ${verb}, then press Run ${state.mode}.`;
     const m = state.mode === "live" ? "live" : "demo";
     el.runModeTag.hidden = false;
     el.runModeTag.className = `mode-tag mode-tag-${m}`;
     el.runModeTag.textContent = m;
   } else {
-    el.runStateTitle.textContent = "Bench idle";
-    el.runStateSub.textContent = state.scenariosError
-      ? "Scenarios could not be loaded. Retry the connection above."
-      : "No scenario is loaded yet.";
+    el.runStateTitle.textContent = "Workbench idle";
+    el.runStateSub.textContent = state.configsError
+      ? "Configs could not be loaded. Retry the connection above."
+      : "No config is selected yet.";
   }
   updateDocumentTitle();
 }
@@ -1647,7 +3008,7 @@ function renderAuthRequired() {
   el.notices.replaceChildren();
   renderSidebarAll();
   renderTopbar();
-  renderRunControls();
+  renderEditor();
 }
 
 /* ------------------------------------------------------------------ */
@@ -3275,9 +4636,7 @@ function buildRunButton(run) {
   const disabled = !!state.activeRunId;
   const meta = runStatusMeta(run, { canceling: state.cancelPending && active });
   const summary = run.summary && typeof run.summary === "object" ? run.summary : null;
-  const scenarioTitle = str(
-    run.scenario_title || (scenarioById(run.scenario_id) && scenarioById(run.scenario_id).title) || run.scenario_id || "Untitled scenario"
-  );
+  const scenarioTitle = str(run.scenario_title || (summaryById(run.scenario_id) && summaryById(run.scenario_id).title) || run.scenario_id || "Untitled config");
 
   const top = h(
     "div",
@@ -3542,7 +4901,7 @@ function markUnauthorized() {
   if (state.authRequired) return;
   state.authRequired = true;
   state.healthLoading = false;
-  state.scenariosLoading = false;
+  state.configsLoading = false;
   state.runsLoading = false;
   state.stateLoading = false;
   state.reachLoading = false;
@@ -3558,7 +4917,7 @@ async function loadHealth() {
   state.healthError = null;
   renderSidebarStatus();
   renderNotices();
-  renderRunControls();
+  renderRunBar();
   renderTopbar();
   let ok = false;
   try {
@@ -3568,7 +4927,10 @@ async function loadHealth() {
     }
     state.health = data;
     state.healthError = null;
-    state.mode = resolveModeFor(selectedScenario(), state.mode);
+    if (data.workspace_root) {
+      state.workspaceRoot = str(data.workspace_root);
+      if (el.workspaceRootHint) el.workspaceRootHint.textContent = state.workspaceRoot;
+    }
     ok = true;
   } catch (err) {
     if (isUnauthorized(err)) {
@@ -3582,13 +4944,10 @@ async function loadHealth() {
     }
   } finally {
     state.healthLoading = false;
-    if (!state.authRequired) {
-      state.mode = resolveModeFor(selectedScenario(), state.mode);
-    }
     renderSidebarStatus();
-    renderProvider();
     renderNotices();
-    renderBrief();
+    renderRunBar();
+    renderEditorHeader();
     renderTopbar();
   }
   return ok;
@@ -3603,8 +4962,8 @@ function syncReachAgentToScenario(force = false) {
     return;
   }
   if (!force && state.reachAgentTouched && agents.some((a) => str(a.agent) === state.reachAgent)) return;
-  const s = selectedScenario();
-  const wanted = s && s.agent ? looseKey(s.agent) : "";
+  const doc = currentDoc();
+  const wanted = doc && doc.agent ? looseKey(doc.agent) : "";
   let match = wanted
     ? agents.find((a) => looseKey(a.agent) === wanted || looseKey(a.name) === wanted)
     : null;
@@ -3613,75 +4972,15 @@ function syncReachAgentToScenario(force = false) {
   state.reachAgentTouched = false;
 }
 
-async function loadScenarios() {
-  state.scenariosLoading = true;
-  state.scenariosError = null;
-  if (!state.scenarios.length) {
-    renderScenarioList();
-    renderBrief();
-  }
-  try {
-    const data = await api("/scenarios");
-    const rawList = data && Array.isArray(data.scenarios) ? data.scenarios : [];
-    const list = rawList
-      .filter((s) => s && typeof s === "object" && s.id !== null && s.id !== undefined && s.id !== "")
-      .map((s) => (typeof s.id === "string" ? s : { ...s, id: String(s.id) }));
-    state.scenarios = list;
-    state.scenariosError = null;
-    state.scenariosLoading = false;
-    if (!state.selectedScenarioId || !list.some((s) => s.id === state.selectedScenarioId)) {
-      state.selectedScenarioId = list.length ? list[0].id : null;
-      delete el.taskInput.dataset.scenarioId;
-    }
-    state.mode = resolveModeFor(selectedScenario(), state.mode);
-    syncReachAgentToScenario();
-    renderScenarioList();
-    renderProvider();
-    renderBrief();
-    renderTopbar();
-    renderNotices();
-    if (state.reachData) renderReach();
-    return true;
-  } catch (err) {
-    if (isUnauthorized(err)) return false;
-    state.scenarios = [];
-    state.selectedScenarioId = null;
-    state.scenariosError = err;
-    state.scenariosLoading = false;
-    renderScenarioList();
-    renderProvider();
-    renderBrief();
-    renderTopbar();
-    renderNotices();
-    return false;
-  }
-}
-
-function selectScenario(id) {
-  if (controlsLocked() || state.authRequired) return;
-  const s = state.scenarios.find((x) => x.id === id);
-  if (!s || state.selectedScenarioId === id) return;
-  state.selectedScenarioId = id;
-  state.mode = resolveModeFor(s, state.mode);
-  state.runActionError = null;
-  syncReachAgentToScenario(true);
-  renderScenarioList();
-  renderProvider();
-  renderBrief();
-  renderTopbar();
-  renderNotices();
-  if (state.reachData) renderReach();
-}
-
 function setMode(mode) {
   if (state.authRequired || controlsLocked()) return;
   if (mode !== "demo" && mode !== "live") return;
-  const avail = modeAvailability(selectedScenario());
+  const avail = validationAvailability();
   if (!avail[mode] || state.mode === mode) return;
   state.mode = mode;
   state.runActionError = null;
-  renderProvider();
-  renderRunControls();
+  renderRunBar();
+  updateDocumentTitle();
   renderTopbar();
 }
 
@@ -3706,10 +5005,8 @@ async function loadRuns(opts = {}) {
     const attach = !!activeId && state.viewedRunId !== activeId;
     renderTabs();
     renderRunLog();
-    renderSidebarStatus();
-    renderScenarioList();
-    renderProvider();
-    renderBrief();
+    renderSidebarAll();
+    renderEditor();
     renderTopbar();
     if (attach) {
       openRun(activeId, { origin: "active" });
@@ -3869,10 +5166,8 @@ function startPolling(runId) {
           state.cancelPending = false;
           state.runActionError = null;
         }
-        renderSidebarStatus();
-        renderScenarioList();
-        renderProvider();
-        renderBrief();
+        renderSidebarAll();
+        renderEditor();
         renderTopbar();
         renderTimeline();
         renderTimelineAlert();
@@ -3944,9 +5239,8 @@ async function openRun(runId, opts = {}) {
   renderTimeline();
   renderTimelineAlert();
   renderRunLog();
-  renderBrief();
-  renderProvider();
-  renderSidebarStatus();
+  renderEditor();
+  renderSidebarAll();
 
   let runData = null;
   let eventsData = null;
@@ -3967,7 +5261,7 @@ async function openRun(runId, opts = {}) {
     renderTopbar();
     renderTimeline();
     renderRunLog();
-    renderBrief();
+    renderEditor();
     return;
   }
 
@@ -3990,10 +5284,8 @@ async function openRun(runId, opts = {}) {
     state.activeRunId = id;
   }
 
-  renderSidebarStatus();
-  renderScenarioList();
-  renderProvider();
-  renderBrief();
+  renderSidebarAll();
+  renderEditor();
   renderTopbar();
   renderTimeline();
   renderTimelineAlert();
@@ -4011,26 +5303,39 @@ async function openRun(runId, opts = {}) {
 
 async function startRun() {
   if (state.authRequired || controlsLocked()) return;
-  const scenario = selectedScenario();
-  if (!scenario) return;
-  const avail = modeAvailability(scenario);
-  if (!daemonReachable() || !avail[state.mode]) return;
+  if (!currentDoc()) return;
+  if (validationTimer) {
+    window.clearTimeout(validationTimer);
+    validationTimer = null;
+  }
+  const checked = await validateEditor();
+  if (!checked || !checked.valid) return;
+  const collected = collectEditorDoc();
+  if (collected.error) {
+    state.editor.parseError = collected.error;
+    state.editor.validation = { valid: false, error: collected.error };
+    renderValidation();
+    renderRunBar();
+    return;
+  }
+  const doc = collected.doc;
+  state.editor.doc = doc;
+  const avail = validationAvailability();
+  if (!daemonReachable() || !avail[state.mode]) {
+    renderRunBar();
+    return;
+  }
 
   const mode = state.mode;
-  const rawTask = state.taskDrafts.has(scenario.id) ? state.taskDrafts.get(scenario.id) : el.taskInput.value || scenario.task || "";
-  const task = str(rawTask).trim();
-  const body = { scenario_id: scenario.id, mode };
-  if (task) body.task = task;
-
   state.runActionPending = true;
   state.runActionError = null;
-  renderScenarioList();
-  renderProvider();
-  renderRunControls();
+  renderSidebarLists();
+  renderEditorHeader();
+  renderRunBar();
   renderTopbar();
 
   try {
-    const data = await api("/runs", { method: "POST", body });
+    const data = await api("/runs", { method: "POST", body: { config: doc, mode } });
     const run = data && data.run && typeof data.run === "object" ? data.run : null;
     if (!run || !run.run_id) {
       throw new ApiError(502, "bad_response", "The server accepted the run but returned no run record.");
@@ -4038,10 +5343,9 @@ async function startRun() {
     state.runActionPending = false;
     state.activeRunId = String(run.run_id);
     state.cancelPending = false;
-    renderScenarioList();
-    renderProvider();
-    renderRunControls();
-    renderSidebarStatus();
+    renderSidebarAll();
+    renderEditor();
+    renderTopbar();
     await openRun(String(run.run_id), { origin: "active", seedRun: run });
     if (!state.authRequired && window.matchMedia && window.matchMedia("(max-width: 1239px)").matches) {
       el.timelineSection.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
@@ -4059,24 +5363,29 @@ async function startRun() {
       message = `The run could not start because the daemon is not reachable. Start rodentd and retry health.${err.message ? ` (${err.message})` : ""}`;
     } else if (err instanceof ApiError && err.type === "key_unavailable") {
       title = "Live key unavailable";
-      message = `${err.message} Check the key setup hint under Provider.`;
-    } else if (err instanceof ApiError && err.type === "scenario_not_found") {
-      title = "Scenario not found";
-      message = `${err.message} Refresh scenarios and choose another one.`;
+      message = err.message || "Add an API key to run in Live mode.";
+    } else if (err instanceof ApiError && err.type === "invalid_config") {
+      title = "Config rejected";
+      message = err.message || "Fix the config before running.";
+      state.editor.validation = { valid: false, error: err.message || "invalid config" };
+    } else if (err instanceof ApiError && err.type === "invalid_request") {
+      title = "Run request rejected";
+      message = err.message || "Check the task and config.";
+    } else if (err instanceof ApiError && err.type === "config_not_found") {
+      title = "Config not found";
+      message = `${err.message} The config may have been removed; save or select another.`;
     }
     state.runActionError = { title, message };
-    renderScenarioList();
-    renderProvider();
-    renderRunControls();
-    renderTopbar();
     if (err instanceof ApiError && err.type === "run_active") {
       await loadRuns({ silent: true });
     }
-    if (err instanceof ApiError && (err.type === "daemon_unavailable" || err.type === "key_unavailable")) {
+    if (err instanceof ApiError && err.type === "daemon_unavailable") {
       await loadHealth();
     }
+    renderSidebarAll();
+    renderEditor();
+    renderTopbar();
     renderNotices();
-    renderBrief();
   }
 }
 
@@ -4085,7 +5394,7 @@ async function cancelRun() {
   if (!runId || state.cancelPending || state.authRequired) return;
   state.cancelPending = true;
   state.runActionError = null;
-  renderRunControls();
+  renderRunBar();
   renderTopbar();
   updateTimelineMeta();
   try {
@@ -4101,7 +5410,8 @@ async function cancelRun() {
         stopPolling();
       }
     }
-    renderRunControls();
+    renderSidebarAll();
+    renderEditor();
     renderTopbar();
     updateTimelineMeta();
     renderRunLog();
@@ -4125,8 +5435,8 @@ async function cancelRun() {
       message = `Could not cancel the run: ${errorMessage(err)}`;
     }
     state.runActionError = { title, message };
-    renderBrief();
-    renderRunControls();
+    renderEditor();
+    renderRunBar();
     renderTopbar();
     updateTimelineMeta();
   }
@@ -4138,13 +5448,13 @@ async function retryConnection() {
   state.runActionError = null;
   renderSidebarStatus();
   renderNotices();
-  renderRunControls();
+  renderRunBar();
   await loadHealth();
   if (state.authRequired) {
     state.retrying = false;
     return;
   }
-  await loadScenarios();
+  const ok = await loadConfigs();
   if (state.authRequired) {
     state.retrying = false;
     return;
@@ -4155,16 +5465,16 @@ async function retryConnection() {
     return;
   }
   state.retrying = false;
-  renderSidebarStatus();
+  renderSidebarAll();
+  renderEditor();
   renderNotices();
-  renderProvider();
-  renderBrief();
-  renderRunControls();
+  renderRunBar();
   renderTopbar();
   loadState({ silent: !!state.stateData });
   if (state.activeTab === "reach" && (state.reachError || !state.reachData)) loadReach();
   else if (state.reachData) renderReach();
   if (state.activeTab === "network") renderNetwork();
+  return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4179,20 +5489,28 @@ function bindEvents() {
   el.cancelButton.addEventListener("click", () => cancelRun());
   el.topbarCancelBtn.addEventListener("click", () => cancelRun());
 
-  el.resetTask.addEventListener("click", () => {
-    if (state.authRequired || controlsLocked()) return;
-    const s = selectedScenario();
-    if (!s) return;
-    state.taskDrafts.delete(s.id);
-    el.taskInput.value = s.task ? String(s.task) : "";
-    el.taskInput.focus();
+  el.newConfig.addEventListener("click", () => startNewConfig());
+  el.importConfigBtn.addEventListener("click", () => {
+    if (!el.importConfigBtn.disabled) el.importFile.click();
   });
-
-  el.taskInput.addEventListener("input", () => {
-    const s = selectedScenario();
-    if (!s) return;
-    state.taskDrafts.set(s.id, el.taskInput.value);
+  el.importFile.addEventListener("change", () => {
+    const file = el.importFile.files && el.importFile.files[0];
+    el.importFile.value = "";
+    if (file) handleImportFile(file);
   });
+  el.saveConfig.addEventListener("click", () => saveCurrent());
+  el.revertConfig.addEventListener("click", () => revertCurrent());
+  el.duplicateConfig.addEventListener("click", () => duplicateCurrent());
+  el.duplicateTemplateBtn.addEventListener("click", () => duplicateCurrent());
+  el.exportConfig.addEventListener("click", () => exportCurrent());
+  el.deleteConfig.addEventListener("click", () => requestDeleteCurrent());
+  el.confirmDelete.addEventListener("click", () => deleteCurrentConfirmed());
+  el.cancelDelete.addEventListener("click", () => {
+    state.editor.deleteConfirm = false;
+    renderEditorHeader();
+  });
+  bindStaticEditorFields();
+  bindToolEditorEvents();
 
   el.topbarLogBtn.addEventListener("click", () => {
     if (state.authRequired) return;
@@ -4235,7 +5553,7 @@ async function init() {
   bindEvents();
   renderTabs();
   renderSidebarAll();
-  renderBrief();
+  renderEditor();
   renderTopbar();
   renderTimeline();
   renderTimelineAlert();
@@ -4245,7 +5563,7 @@ async function init() {
   await loadHealth();
   if (state.authRequired) return;
 
-  await loadScenarios();
+  await loadConfigs();
   if (state.authRequired) return;
 
   await loadRuns();

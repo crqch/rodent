@@ -33,19 +33,21 @@ import (
 )
 
 const (
-	sessionCookieName  = "rodent_playground_session"
-	requestHeaderName  = "X-Rodent-Request"
-	maxRunRequestBody  = 64 << 10
-	maxStaticBodyBytes = 8 << 20
-	defaultStatePath   = ".rodent/state.json"
-	defaultStateEnv    = "RODENT_STATE"
-	healthPingTimeout  = 1500 * time.Millisecond
+	sessionCookieName   = "rodent_playground_session"
+	requestHeaderName   = "X-Rodent-Request"
+	maxRequestBodyBytes = 1 << 20
+	maxStaticBodyBytes  = 8 << 20
+	defaultStatePath    = ".rodent/state.json"
+	defaultStateEnv     = "RODENT_STATE"
+	healthPingTimeout   = 1500 * time.Millisecond
 )
 
 // Options configures a local playground Server.
 type Options struct {
 	Version       string
-	ScenarioRoot  string // directory containing scenarios.json (default experiments)
+	ScenarioRoot  string // starter template registry root (default experiments)
+	ConfigRoot    string // managed editable config library (default .rodent/configs)
+	WorkspaceRoot string // allowed root for config workspaces (default .)
 	TranscriptDir string // JSONL transcript directory (default .rodent/runs)
 	StatePath     string // engine state file (default $RODENT_STATE or .rodent/state.json)
 	SocketPath    string // optional override for every scenario's policy.socket
@@ -63,6 +65,10 @@ type Server struct {
 	transcriptDirAbs string
 	statePath        string
 	statePathAbs     string
+	configRoot       string
+	configRootAbs    string
+	workspaceRoot    string
+	workspaceRootAbs string
 	socketPath       string
 	linkToken        string
 	sessionToken     string
@@ -123,6 +129,14 @@ func New(opts Options) (*Server, error) {
 		entries[i].cfg.Policy.Socket = socketPath
 	}
 
+	configRoot := strings.TrimSpace(opts.ConfigRoot)
+	if configRoot == "" {
+		configRoot = defaultConfigRoot
+	}
+	workspaceRoot := strings.TrimSpace(opts.WorkspaceRoot)
+	if workspaceRoot == "" {
+		workspaceRoot = defaultWorkspaceRoot
+	}
 	transcriptAbs, err := filepath.Abs(transcriptDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve transcript directory %s: %w", transcriptDir, err)
@@ -130,6 +144,19 @@ func New(opts Options) (*Server, error) {
 	stateAbs, err := filepath.Abs(statePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve state path %s: %w", statePath, err)
+	}
+	configAbs, err := filepath.Abs(configRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config root %s: %w", configRoot, err)
+	}
+	workspaceAbs, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root %s: %w", workspaceRoot, err)
+	}
+	if fi, serr := os.Stat(workspaceAbs); serr != nil {
+		return nil, fmt.Errorf("workspace root %s: %w", workspaceRoot, serr)
+	} else if !fi.IsDir() {
+		return nil, fmt.Errorf("workspace root %s is not a directory", workspaceRoot)
 	}
 	linkToken, err := randomToken()
 	if err != nil {
@@ -150,6 +177,10 @@ func New(opts Options) (*Server, error) {
 		transcriptDirAbs: transcriptAbs,
 		statePath:        filepath.ToSlash(filepath.Clean(statePath)),
 		statePathAbs:     stateAbs,
+		configRoot:       filepath.ToSlash(filepath.Clean(configRoot)),
+		configRootAbs:    configAbs,
+		workspaceRoot:    filepath.ToSlash(filepath.Clean(workspaceRoot)),
+		workspaceRootAbs: workspaceAbs,
 		socketPath:       socketPath,
 		linkToken:        linkToken,
 		sessionToken:     sessionToken,
@@ -180,6 +211,12 @@ func (s *Server) StatePath() string { return s.statePath }
 
 // SocketPath returns the rodentd Unix socket path used for health and runs.
 func (s *Server) SocketPath() string { return s.socketPath }
+
+// ConfigRoot returns the managed config library directory as displayed.
+func (s *Server) ConfigRoot() string { return s.configRoot }
+
+// WorkspaceRoot returns the allowed workspace root as displayed.
+func (s *Server) WorkspaceRoot() string { return s.workspaceRoot }
 
 func randomToken() (string, error) {
 	b := make([]byte, 32)
@@ -403,6 +440,8 @@ type healthResponse struct {
 	LiveKeySource    string        `json:"live_key_source"`
 	LiveKeyError     string        `json:"live_key_error"`
 	ScenarioRoot     string        `json:"scenario_root"`
+	ConfigRoot       string        `json:"config_root"`
+	WorkspaceRoot    string        `json:"workspace_root"`
 	TranscriptDir    string        `json:"transcript_dir"`
 	StatePath        string        `json:"state_path"`
 }
@@ -433,6 +472,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		LiveKeySource:    keySource,
 		LiveKeyError:     keyErr,
 		ScenarioRoot:     s.scenarioRoot,
+		ConfigRoot:       s.configRoot,
+		WorkspaceRoot:    s.workspaceRoot,
 		TranscriptDir:    s.transcriptDir,
 		StatePath:        s.statePath,
 	})
@@ -457,7 +498,7 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string, fn fun
 }
 
 func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if strings.TrimSpace(r.Header.Get(requestHeaderName)) != "1" {
 			writeAPIError(w, http.StatusForbidden, "forbidden", "missing "+requestHeaderName+" header")
 			return
@@ -470,6 +511,24 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/scenarios":
 		requireMethod(w, r, http.MethodGet, s.handleScenarios)
+		return
+	case "/api/v1/configs":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleConfigsList(w, r)
+		case http.MethodPost:
+			s.handleConfigCreate(w, r)
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed",
+				fmt.Sprintf("method %s is not allowed for %s", r.Method, p))
+		}
+		return
+	case "/api/v1/configs/validate":
+		requireMethod(w, r, http.MethodPost, s.handleConfigValidate)
+		return
+	case "/api/v1/configs/export":
+		requireMethod(w, r, http.MethodPost, s.handleConfigExport)
 		return
 	case "/api/v1/runs":
 		switch r.Method {
@@ -488,6 +547,32 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/reach":
 		requireMethod(w, r, http.MethodGet, s.handleReach)
+		return
+	}
+
+	const configPrefix = "/api/v1/configs/"
+	if strings.HasPrefix(p, configPrefix) {
+		rest := strings.TrimPrefix(p, configPrefix)
+		if rest == "" || strings.HasSuffix(rest, "/") || strings.Contains(rest, "/") {
+			writeAPIError(w, http.StatusNotFound, "not_found", fmt.Sprintf("unknown path %q", p))
+			return
+		}
+		if !scenarioIDRe.MatchString(rest) {
+			writeAPIError(w, http.StatusNotFound, "config_not_found", fmt.Sprintf("config %q was not found", rest))
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			s.handleConfigGet(w, r, rest)
+		case http.MethodPut:
+			s.handleConfigUpdate(w, r, rest)
+		case http.MethodDelete:
+			s.handleConfigDelete(w, r, rest)
+		default:
+			w.Header().Set("Allow", "GET, PUT, DELETE")
+			writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed",
+				fmt.Sprintf("method %s is not allowed for %s", r.Method, p))
+		}
 		return
 	}
 
@@ -585,14 +670,16 @@ func (s *Server) staticHandler() http.Handler {
 // ---------------------------------------------------------------- start run
 
 type startRunRequest struct {
-	ScenarioID string `json:"scenario_id"`
-	Task       string `json:"task,omitempty"`
-	Mode       string `json:"mode,omitempty"`
+	ScenarioID string          `json:"scenario_id,omitempty"` // legacy template id alias
+	ConfigID   string          `json:"config_id,omitempty"`
+	Config     *ConfigDocument `json:"config,omitempty"` // inline workbench draft
+	Task       string          `json:"task,omitempty"`
+	Mode       string          `json:"mode,omitempty"`
 }
 
 func decodeStartRequest(w http.ResponseWriter, r *http.Request) (startRunRequest, bool) {
 	var req startRunRequest
-	body := http.MaxBytesReader(w, r.Body, maxRunRequestBody)
+	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -616,49 +703,104 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scenarioID := strings.TrimSpace(req.ScenarioID)
-	if scenarioID == "" {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "scenario_id is required")
-		return
-	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode != "" && mode != "demo" && mode != "live" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", `mode must be "demo" or "live"`)
 		return
 	}
-	entry := s.scenarioByID[scenarioID]
-	if entry == nil {
-		writeAPIError(w, http.StatusNotFound, "scenario_not_found", fmt.Sprintf("scenario %q was not found", scenarioID))
-		return
+
+	// Resolve the config: inline draft from the workbench, a saved library
+	// config, or a legacy starter-template scenario id.
+	var (
+		cfg         *harness.Config
+		configID    string
+		configTitle string
+		doc         ConfigDocument
+	)
+	if req.Config != nil {
+		doc = *req.Config
+		configID = strings.TrimSpace(doc.ID)
+		if configID == "" {
+			configID = "custom-config"
+		}
+		if !scenarioIDRe.MatchString(configID) {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("config id must match ^[a-z0-9][a-z0-9-]{0,63}$ (got %q)", configID))
+			return
+		}
+		doc.ID = configID
+		built, err := s.buildWorkbenchConfig(&doc)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
+			return
+		}
+		cfg = built
+		if entry := s.scenarioByID[configID]; entry != nil {
+			configTitle = entry.Scenario.Title
+		} else {
+			configTitle = configID
+		}
+	} else {
+		configID = strings.TrimSpace(req.ConfigID)
+		legacyScenario := false
+		if configID == "" {
+			configID = strings.TrimSpace(req.ScenarioID)
+			legacyScenario = true
+		}
+		if configID == "" {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "config_id or scenario_id is required")
+			return
+		}
+		loadedDoc, summary, _, err := s.loadConfigByID(configID)
+		if err != nil {
+			if errors.Is(err, errConfigNotFound) {
+				if legacyScenario {
+					writeAPIError(w, http.StatusNotFound, "scenario_not_found", fmt.Sprintf("scenario %q was not found", configID))
+				} else {
+					writeAPIError(w, http.StatusNotFound, "config_not_found", fmt.Sprintf("config %q was not found", configID))
+				}
+				return
+			}
+			writeAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
+			return
+		}
+		built, err := s.buildWorkbenchConfig(&loadedDoc)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
+			return
+		}
+		doc = loadedDoc
+		cfg = built
+		configTitle = summary.Title
+		if configTitle == "" {
+			configTitle = configID
+		}
 	}
+
+	demoAvailable := len(cfg.Model.DemoTurns) > 0
 	if mode == "" {
-		if entry.Scenario.DemoAvailable {
+		if demoAvailable {
 			mode = "demo"
 		} else {
 			mode = "live"
 		}
 	}
 
-	cfg := *entry.cfg
-	cfg.Policy.Socket = s.socketPath
-	cfg.TranscriptDir = s.transcriptDir
-
 	apiKey := ""
 	switch mode {
 	case "demo":
-		if !entry.Scenario.DemoAvailable {
+		if !demoAvailable {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request",
-				fmt.Sprintf("demo mode is not available for scenario %q", scenarioID))
+				fmt.Sprintf("demo mode is not available for %q (add scripted demo_turns to run without a model)", configID))
 			return
 		}
 	case "live":
-		if entry.Scenario.Provider != "openai" {
+		if cfg.Model.Provider != "openai" {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request",
-				fmt.Sprintf("live mode is not available for scenario %q (the scenario uses the demo provider)", scenarioID))
+				fmt.Sprintf("live mode is not available for %q (the config uses the demo provider)", configID))
 			return
 		}
 		var keyErr error
-		apiKey, _, keyErr = harness.ResolveAPIKey(&cfg)
+		apiKey, _, keyErr = harness.ResolveAPIKey(cfg)
 		if keyErr != nil {
 			writeAPIError(w, http.StatusBadRequest, "key_unavailable", keyErr.Error())
 			return
@@ -670,7 +812,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 		task = strings.TrimSpace(cfg.Task)
 	}
 	if task == "" {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "task is required (the scenario has no default task; pass task)")
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "task is required (set task in the config or pass a run task)")
 		return
 	}
 
@@ -679,7 +821,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	view, err := s.startRun(entry, mode, task, apiKey)
+	view, err := s.startRun(cfg, doc.ID, configTitle, mode, task, apiKey)
 	if err != nil {
 		if errors.Is(err, errRunActive) {
 			writeAPIError(w, http.StatusConflict, "run_active", "another run is already active; wait for it to finish or cancel it")

@@ -201,6 +201,7 @@ func newTestPlayground(t *testing.T, root, sock, state, transcript, version stri
 	srv, err := New(Options{
 		Version: version, ScenarioRoot: root, StatePath: state,
 		TranscriptDir: transcript, SocketPath: sock,
+		ConfigRoot: filepath.Join(t.TempDir(), "configs"), WorkspaceRoot: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("playground.New: %v", err)
@@ -266,7 +267,7 @@ func doRequest(t *testing.T, client *http.Client, method, url string, body any, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if method == http.MethodPost {
+	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("X-Rodent-Request", "1")
 	}
 	for k, v := range headers {
