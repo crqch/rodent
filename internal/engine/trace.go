@@ -20,11 +20,33 @@ const (
 
 // TraceOptions tune a single emulated flow.
 type TraceOptions struct {
-	Payload  string
-	Port     int    // 0 = destination's configured port
-	Protocol string // "" = destination's configured protocol (agents are TCP)
-	TTL      int    // 0 = 64
+	Payload    string
+	Port       int    // 0 = destination's configured port
+	Protocol   string // "" = destination's configured protocol (agents are TCP)
+	TTL        int    // 0 = 64
+	MaxPayload int    // 0 => existing default 1024; when >0 use that limit
 }
+
+// Completion supplies the result of executing an authorized flow on the
+// destination host.
+type Completion struct {
+	Response  string
+	BytesResp int    // if < 0, use len(Response)
+	Summary   string // optional override for the SVC step detail
+	Synthetic bool   // adds " (synthetic)" to the SVC step title when true
+}
+
+// Authorization is the outcome of Authorize. An allowed authorization can be
+// completed later by any Engine holding the same state.
+type Authorization struct {
+	FlowID  string `json:"flow_id"`
+	Allowed bool   `json:"allowed"`
+	Trace   *Trace `json:"trace"`
+}
+
+// ErrPendingNotFound is returned when completing a flow whose pending
+// authorization is missing or expired.
+var ErrPendingNotFound = errors.New("pending flow not found")
 
 // Endpoint is the decoded view of a flow's source or destination host.
 type Endpoint struct {
@@ -354,6 +376,28 @@ func listenerAccepts(h *model.Host, protocol string, port int) bool {
 // its effects: rule hit counters, FDB/ARP learning, DNS cache, conntrack,
 // WAN counters, and the event log.
 func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error) {
+	auth, err := e.Authorize(srcRef, target, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !auth.Allowed {
+		return auth.Trace, nil
+	}
+	tr := auth.Trace
+	tpl := "{dst} inbox accepted {bytes} B from {src} (seq {seq})."
+	if tr.Dst.Kind == "tool" {
+		if tool := e.State.Topology.Tool(tr.Dst.ID); tool != nil {
+			tpl = tool.Reply
+		}
+	}
+	reply := renderReply(tpl, tr.Payload, tr.Src.ID, tr.Dst.ID, tr.DstPort, tr.Seq, len(tr.Payload))
+	return e.Complete(auth, Completion{Response: reply, BytesResp: len(reply), Synthetic: true})
+}
+
+// Authorize runs the network path for one request up to delivery and, for
+// allowed flows, records a pending authorization for later completion. Blocked
+// flows are fully finalized immediately.
+func (e *Engine) Authorize(srcRef, target string, opts TraceOptions) (*Authorization, error) {
 	e.Prune()
 	topo := &e.State.Topology
 	srcAgent, err := e.ResolveAgent(srcRef)
@@ -374,8 +418,12 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 	if opts.Port < 0 || opts.Port > 65535 {
 		return nil, fmt.Errorf("port must be between 1 and 65535")
 	}
-	if len(opts.Payload) > maxPayloadBytes {
-		return nil, fmt.Errorf("payload is %d bytes; the emulator accepts at most %d", len(opts.Payload), maxPayloadBytes)
+	maxPayload := maxPayloadBytes
+	if opts.MaxPayload > 0 {
+		maxPayload = opts.MaxPayload
+	}
+	if len(opts.Payload) > maxPayload {
+		return nil, fmt.Errorf("payload is %d bytes; the emulator accepts at most %d", len(opts.Payload), maxPayload)
 	}
 	if strings.TrimSpace(target) == "" {
 		return nil, fmt.Errorf("destination is empty")
@@ -408,7 +456,7 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 		tr.Summary = fmt.Sprintf("%s → %s blocked: %s (%s)", srcHost.ID, target, tr.Code, dnsAns.Detail)
 		e.appendEvent(Event{Kind: "flow", Verdict: "blocked", Code: tr.Code, Summary: tr.Summary,
 			FlowID: flowID, AgentID: srcHost.ID, Target: target})
-		return tr, nil
+		return &Authorization{FlowID: tr.FlowID, Allowed: false, Trace: tr}, nil
 	}
 
 	var dstHost *model.Host
@@ -472,6 +520,9 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 			FlowID: flowID, AgentID: srcHost.ID, Target: dstHost.FQDN, RuleID: ruleID, LinkID: linkID})
 		return tr
 	}
+	blocked := func(t *Trace) (*Authorization, error) {
+		return &Authorization{FlowID: t.FlowID, Allowed: false, Trace: t}, nil
+	}
 	// A SYN that reached the far router but never got delivered still consumed
 	// one packet on the WAN circuit.
 	chargeBlockedWAN := func() {
@@ -496,7 +547,7 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 			summary = fmt.Sprintf("%s → %s blocked: %s at egress@%s (default deny)", srcHost.ID, dstHost.FQDN, code, srcLan.ID)
 		}
 		tr.Path = fmt.Sprintf("%s (egress)", srcLan.ID)
-		return finishBlocked(code, summary, ruleID), nil
+		return blocked(finishBlocked(code, summary, ruleID))
 	}
 	if egress.Matched != nil {
 		tr.EgressRuleID = egress.Matched.ID
@@ -556,13 +607,13 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 				Title:  fmt.Sprintf("RST from %s (%s:%d)", dstHost.ID, dstHost.IP, dstPort),
 				Detail: fmt.Sprintf("no %s listener on %s:%d", protocol, dstHost.IP, dstPort)})
 			tr.Path = fmt.Sprintf("%s vlan %d (L2)", srcLan.ID, srcLan.VLAN)
-			return finishBlocked("PORT_UNREACHABLE",
+			return blocked(finishBlocked("PORT_UNREACHABLE",
 				fmt.Sprintf("%s → %s blocked: PORT_UNREACHABLE at %s:%d/%s", srcHost.ID, dstHost.FQDN, dstHost.IP, dstPort, protocol),
-				tr.EgressRuleID), nil
+				tr.EgressRuleID))
 		}
 		path := fmt.Sprintf("%s vlan %d (L2)", srcLan.ID, srcLan.VLAN)
-		e.learnReturn(srcSite.ID, srcLan, srcHost, dstHost)
-		return e.finishDelivered(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite, protocol, dstPort, seq, synWireLen, ttlCur, false, path, ""), nil
+		return e.authorizeAllowed(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite,
+			protocol, dstPort, seq, synWireLen, ttlCur, false, path, ""), nil
 	}
 
 	// ---- 5. Routing at the source edge router -----------------------------
@@ -591,7 +642,7 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 				Detail: fmt.Sprintf("no active WAN peering between %s and %s", srcSite.ID, dstSite.ID)})
 		}
 		tr.Path = fmt.Sprintf("%s → edge-%s (no route)", srcLan.ID, srcSite.ID)
-		return finishBlocked(code, summary, ruleID), nil
+		return blocked(finishBlocked(code, summary, ruleID))
 	}
 
 	// ---- 6a. Same-site inter-VLAN (connected route) -----------------------
@@ -609,7 +660,7 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 				summary = fmt.Sprintf("%s → %s blocked: %s at ingress@%s (default deny)", srcHost.ID, dstHost.FQDN, code, dstLan.ID)
 			}
 			tr.Path = fmt.Sprintf("%s → edge-%s (ingress drop) → %s", srcLan.ID, srcSite.ID, dstLan.ID)
-			return finishBlocked(code, summary, ruleID), nil
+			return blocked(finishBlocked(code, summary, ruleID))
 		}
 		if ingress.Matched != nil {
 			tr.IngressRuleID = ingress.Matched.ID
@@ -624,8 +675,8 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 					Title:  fmt.Sprintf("edge-%s: forwarding %s to vlan%d", srcSite.ID, dstHost.IP, dstLan.VLAN),
 					Detail: fmt.Sprintf("TTL expired in transit at ttl=%d", ttlCur)})
 				ttlCur = 0
-				return finishBlocked("TTL_EXCEEDED",
-					fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.IngressRuleID), nil
+				return blocked(finishBlocked("TTL_EXCEEDED",
+					fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.IngressRuleID))
 			}
 			return nil, ferr
 		}
@@ -647,12 +698,12 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 				Title:  fmt.Sprintf("RST from %s (%s:%d)", dstHost.ID, dstHost.IP, dstPort),
 				Detail: fmt.Sprintf("no %s listener on %s:%d", protocol, dstHost.IP, dstPort)})
 			tr.Path = routedPath
-			return finishBlocked("PORT_UNREACHABLE",
+			return blocked(finishBlocked("PORT_UNREACHABLE",
 				fmt.Sprintf("%s → %s blocked: PORT_UNREACHABLE at %s:%d/%s", srcHost.ID, dstHost.FQDN, dstHost.IP, dstPort, protocol),
-				tr.IngressRuleID), nil
+				tr.IngressRuleID))
 		}
-		e.learnReturn(srcSite.ID, srcLan, srcHost, dstHost)
-		return e.finishDelivered(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite, protocol, dstPort, seq, synWireLen, ttlCur, false, routedPath, ""), nil
+		return e.authorizeAllowed(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite,
+			protocol, dstPort, seq, synWireLen, ttlCur, false, routedPath, ""), nil
 	}
 
 	// ---- 6b. Cross-site over a WAN peering --------------------------------
@@ -663,8 +714,8 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 			Title:  fmt.Sprintf("edge-%s: no route to %s", srcSite.ID, dstHost.IP),
 			Detail: "rib entry vanished while forwarding"})
 		tr.Path = fmt.Sprintf("%s → edge-%s (no route)", srcLan.ID, srcSite.ID)
-		return finishBlocked("NO_ROUTE",
-			fmt.Sprintf("%s → %s blocked: NO_ROUTE at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.EgressRuleID), nil
+		return blocked(finishBlocked("NO_ROUTE",
+			fmt.Sprintf("%s → %s blocked: NO_ROUTE at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.EgressRuleID))
 	}
 	srcEdgeOverlay, peerOverlay := link.PeerIP(srcSite.ID)
 	srcOverlayMAC, _ := netstack.ParseMAC(model.MACForIP(srcEdgeOverlay))
@@ -678,8 +729,8 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 				Detail: fmt.Sprintf("TTL expired before the WAN circuit at ttl=%d", ttlCur)})
 			ttlCur = 0
 			tr.Path = fmt.Sprintf("%s → edge-%s (ttl expired)", srcLan.ID, srcSite.ID)
-			return finishBlocked("TTL_EXCEEDED",
-				fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.EgressRuleID), nil
+			return blocked(finishBlocked("TTL_EXCEEDED",
+				fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, srcSite.ID), tr.EgressRuleID))
 		}
 		return nil, ferr
 	}
@@ -710,7 +761,7 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 		}
 		chargeBlockedWAN()
 		tr.Path = fmt.Sprintf("%s → edge-%s → %s → edge-%s (ingress drop) → %s", srcLan.ID, srcSite.ID, link.ID, dstSite.ID, dstLan.ID)
-		return finishBlocked(code, summary, ruleID), nil
+		return blocked(finishBlocked(code, summary, ruleID))
 	}
 	if ingress.Matched != nil {
 		tr.IngressRuleID = ingress.Matched.ID
@@ -727,8 +778,8 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 			ttlCur = 0
 			chargeBlockedWAN()
 			tr.Path = fmt.Sprintf("%s → edge-%s → %s → edge-%s (ttl expired)", srcLan.ID, srcSite.ID, link.ID, dstSite.ID)
-			return finishBlocked("TTL_EXCEEDED",
-				fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, dstSite.ID), tr.IngressRuleID), nil
+			return blocked(finishBlocked("TTL_EXCEEDED",
+				fmt.Sprintf("%s → %s blocked: TTL_EXCEEDED at edge-%s", srcHost.ID, dstHost.FQDN, dstSite.ID), tr.IngressRuleID))
 		}
 		return nil, ferr
 	}
@@ -751,18 +802,107 @@ func (e *Engine) Trace(srcRef, target string, opts TraceOptions) (*Trace, error)
 			Detail: fmt.Sprintf("no %s listener on %s:%d", protocol, dstHost.IP, dstPort)})
 		chargeBlockedWAN()
 		tr.Path = routedPath
-		return finishBlocked("PORT_UNREACHABLE",
+		return blocked(finishBlocked("PORT_UNREACHABLE",
 			fmt.Sprintf("%s → %s blocked: PORT_UNREACHABLE at %s:%d/%s", srcHost.ID, dstHost.FQDN, dstHost.IP, dstPort, protocol),
-			tr.IngressRuleID), nil
+			tr.IngressRuleID))
 	}
-	e.learnReturn(srcSite.ID, srcLan, srcHost, dstHost)
-	return e.finishDelivered(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite, protocol, dstPort, seq, synWireLen, ttlCur, true, routedPath, link.ID), nil
+	return e.authorizeAllowed(tr, srcHost, srcLan, srcSite, dstHost, dstLan, dstSite,
+		protocol, dstPort, seq, synWireLen, ttlCur, true, routedPath, link.ID), nil
+}
+
+// authorizeAllowed records a pending authorization for an allowed flow and
+// returns its initial authorized trace. Delivery effects are deferred until
+// Complete.
+func (e *Engine) authorizeAllowed(tr *Trace, srcHost *model.Host, srcLan *model.Lan, srcSite *model.Site,
+	dstHost *model.Host, dstLan *model.Lan, dstSite *model.Site, protocol string, dstPort int,
+	seq uint32, synWireLen, ttlCur int, crossedWAN bool, path, linkID string) *Authorization {
+	tr.Verdict, tr.Code, tr.TTLEnd = "authorized", "AUTHORIZED", ttlCur
+	tr.Path, tr.LinkID = path, linkID
+	tr.Summary = fmt.Sprintf("%s → %s authorized via %s", srcHost.ID, dstHost.FQDN, tr.EgressRuleID)
+	pending := PendingFlow{
+		FlowID:     tr.FlowID,
+		ExpiresAt:  e.now().Add(PendingTimeout),
+		Trace:      cloneTrace(tr),
+		SrcHost:    *srcHost,
+		SrcLan:     *srcLan,
+		SrcSite:    *srcSite,
+		DstHost:    *dstHost,
+		DstLan:     *dstLan,
+		DstSite:    *dstSite,
+		Protocol:   protocol,
+		DstPort:    dstPort,
+		Seq:        seq,
+		SynWireLen: synWireLen,
+		TTLCur:     ttlCur,
+		CrossedWAN: crossedWAN,
+		Path:       path,
+		LinkID:     linkID,
+	}
+	e.State.Runtime.Pending = append(e.State.Runtime.Pending, pending)
+	return &Authorization{FlowID: tr.FlowID, Allowed: true, Trace: tr}
+}
+
+// cloneTrace deep-copies the mutable slices and pointers in a trace so the
+// pending record does not alias the trace returned to the caller.
+func cloneTrace(tr *Trace) *Trace {
+	if tr == nil {
+		return nil
+	}
+	cp := *tr
+	if tr.Steps != nil {
+		cp.Steps = make([]Step, len(tr.Steps))
+		copy(cp.Steps, tr.Steps)
+		for i := range cp.Steps {
+			if tr.Steps[i].Eval != nil {
+				cp.Steps[i].Eval = append([]RuleEval(nil), tr.Steps[i].Eval...)
+			}
+		}
+	}
+	if tr.DNS != nil {
+		dns := *tr.DNS
+		if tr.DNS.CNAMEs != nil {
+			dns.CNAMEs = append([]string(nil), tr.DNS.CNAMEs...)
+		}
+		if tr.DNS.Attempts != nil {
+			dns.Attempts = append([]string(nil), tr.DNS.Attempts...)
+		}
+		cp.DNS = &dns
+	}
+	return &cp
+}
+
+// Complete finishes an allowed flow recorded by Authorize, charging WAN stats,
+// creating the conntrack entry, and logging the delivered event.
+func (e *Engine) Complete(auth *Authorization, comp Completion) (*Trace, error) {
+	if auth == nil {
+		return nil, fmt.Errorf("authorization is nil")
+	}
+	if !auth.Allowed {
+		return nil, fmt.Errorf("authorization %s is not allowed", auth.FlowID)
+	}
+	e.Prune()
+	idx := -1
+	for i := range e.State.Runtime.Pending {
+		if e.State.Runtime.Pending[i].FlowID == auth.FlowID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("%w: %s", ErrPendingNotFound, auth.FlowID)
+	}
+	p := e.State.Runtime.Pending[idx]
+	e.State.Runtime.Pending = append(e.State.Runtime.Pending[:idx], e.State.Runtime.Pending[idx+1:]...)
+	if !p.ExpiresAt.After(e.now()) {
+		return nil, fmt.Errorf("%w: %s", ErrPendingNotFound, auth.FlowID)
+	}
+	e.learnReturn(p.SrcSite.ID, &p.SrcLan, &p.DstLan, &p.SrcHost, &p.DstHost)
+	return e.finishDelivered(&p, comp), nil
 }
 
 // learnReturn updates FDB and ARP tables for the reply direction. It mirrors
 // what a real switch/router would learn from the SYN-ACK and response.
-func (e *Engine) learnReturn(srcSiteID string, srcLan *model.Lan, srcHost *model.Host, dst *model.Host) {
-	dstLan := e.State.Topology.Lan(dst.LanID)
+func (e *Engine) learnReturn(srcSiteID string, srcLan, dstLan *model.Lan, srcHost *model.Host, dst *model.Host) {
 	if dstLan == nil {
 		return
 	}
@@ -778,24 +918,30 @@ func (e *Engine) learnReturn(srcSiteID string, srcLan *model.Lan, srcHost *model
 	e.arpLearn(dst.ID, dstLan, dstLan.Gateway)
 }
 
-// finishDelivered appends transport/service/conntrack steps, builds the reply,
-// records the flow, and writes the flow event.
-func (e *Engine) finishDelivered(tr *Trace, srcHost *model.Host, srcLan *model.Lan, srcSite *model.Site,
-	dstHost *model.Host, dstLan *model.Lan, dstSite *model.Site, protocol string, dstPort int,
-	seq uint32, synWireLen, ttlCur int, crossedWAN bool, path, linkID string) *Trace {
-	now := e.now()
-	tpl := "{dst} inbox accepted {bytes} B from {src} (seq {seq})."
-	if dstHost.Kind == "tool" {
-		if tool := e.State.Topology.Tool(dstHost.ID); tool != nil {
-			tpl = tool.Reply
-		}
+// finishDelivered appends transport/service/conntrack steps, records the flow,
+// and writes the flow event using the host-supplied completion.
+func (e *Engine) finishDelivered(p *PendingFlow, comp Completion) *Trace {
+	tr := p.Trace
+	if tr == nil {
+		tr = &Trace{FlowID: p.FlowID}
 	}
-	response := renderReply(tpl, tr.Payload, srcHost.ID, dstHost.ID, dstPort, seq, len(tr.Payload))
+	now := e.now()
+	srcHost, srcLan, srcSite := &p.SrcHost, &p.SrcLan, &p.SrcSite
+	dstHost, dstLan, dstSite := &p.DstHost, &p.DstLan, &p.DstSite
+	protocol, dstPort, seq := p.Protocol, p.DstPort, p.Seq
+	synWireLen, ttlCur := p.SynWireLen, p.TTLCur
+	crossedWAN, path, linkID := p.CrossedWAN, p.Path, p.LinkID
+
+	response := comp.Response
+	respBytes := comp.BytesResp
+	if respBytes < 0 {
+		respBytes = len(response)
+	}
 	packets := tcpFlowPackets
 	if protocol == "udp" {
 		packets = udpFlowPackets
 	}
-	reqBytes, respBytes := len(tr.Payload), len(response)
+	reqBytes := len(tr.Payload)
 	wireBytes := synWireLen*packets + reqBytes + respBytes
 
 	if protocol == "tcp" {
@@ -807,13 +953,20 @@ func (e *Engine) finishDelivered(tr *Trace, srcHost *model.Host, srcLan *model.L
 			Title:  "request → reply",
 			Detail: fmt.Sprintf("2 datagrams · seq %d", seq)})
 	}
-	svcTitle := fmt.Sprintf("%s executed (synthetic)", dstHost.ID)
+	svcTitle := fmt.Sprintf("%s executed", dstHost.ID)
 	if dstHost.Kind == "agent" {
-		svcTitle = fmt.Sprintf("%s inbox accepted the message (synthetic)", dstHost.ID)
+		svcTitle = fmt.Sprintf("%s inbox accepted the message", dstHost.ID)
+	}
+	if comp.Synthetic {
+		svcTitle += " (synthetic)"
+	}
+	svcDetail := "reply: " + oneLine(response)
+	if comp.Summary != "" {
+		svcDetail = comp.Summary
 	}
 	tr.Steps = append(tr.Steps, Step{Layer: "svc", Status: "ok",
 		Title:  svcTitle,
-		Detail: "reply: " + oneLine(response)})
+		Detail: svcDetail})
 	ctDetail := "return traffic matched as ESTABLISHED for 5m"
 	if linkID != "" {
 		ctDetail += " · path uses wan:" + linkID

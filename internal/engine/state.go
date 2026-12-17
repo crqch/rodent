@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	StateVersion = 1
-	MaxEvents    = 500
-	MaxFlows     = 200
-	FlowTimeout  = 5 * time.Minute
-	DNSTTL       = 60 * time.Second
+	StateVersion   = 1
+	MaxEvents      = 500
+	MaxFlows       = 200
+	FlowTimeout    = 5 * time.Minute
+	DNSTTL         = 60 * time.Second
+	PendingTimeout = 2 * time.Minute
 )
 
 type State struct {
@@ -39,6 +40,7 @@ type Runtime struct {
 	Events      []Event                  `json:"events"`
 	DNSCache    map[string]DNSCacheEntry `json:"dns_cache"`
 	LinkStats   map[string]LinkStats     `json:"link_stats"`
+	Pending     []PendingFlow            `json:"pending,omitempty"`
 }
 
 type FDBEntry struct {
@@ -92,6 +94,28 @@ type Flow struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+// PendingFlow is an authorized flow awaiting completion. It carries value
+// copies of everything needed to finish delivery after a state reload.
+type PendingFlow struct {
+	FlowID     string     `json:"flow_id"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	Trace      *Trace     `json:"trace"`
+	SrcHost    model.Host `json:"src_host"`
+	SrcLan     model.Lan  `json:"src_lan"`
+	SrcSite    model.Site `json:"src_site"`
+	DstHost    model.Host `json:"dst_host"`
+	DstLan     model.Lan  `json:"dst_lan"`
+	DstSite    model.Site `json:"dst_site"`
+	Protocol   string     `json:"protocol"`
+	DstPort    int        `json:"dst_port"`
+	Seq        uint32     `json:"seq"`
+	SynWireLen int        `json:"syn_wire_len"`
+	TTLCur     int        `json:"ttl_cur"`
+	CrossedWAN bool       `json:"crossed_wan,omitempty"`
+	Path       string     `json:"path,omitempty"`
+	LinkID     string     `json:"link_id,omitempty"`
+}
+
 type Event struct {
 	ID      uint64    `json:"id"`
 	Time    time.Time `json:"time"`
@@ -140,6 +164,7 @@ func NewState(topo model.Topology, manifestName, manifestText string, now time.T
 			Events:      []Event{},
 			DNSCache:    map[string]DNSCacheEntry{},
 			LinkStats:   map[string]LinkStats{},
+			Pending:     []PendingFlow{},
 		},
 	}
 }
@@ -177,6 +202,9 @@ func (s *State) ensureMaps() {
 	if s.Runtime.Events == nil {
 		s.Runtime.Events = []Event{}
 	}
+	if s.Runtime.Pending == nil {
+		s.Runtime.Pending = []PendingFlow{}
+	}
 	if s.Runtime.NextFlowID == 0 {
 		s.Runtime.NextFlowID = 1
 	}
@@ -203,7 +231,7 @@ func (e *Engine) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Prune drops expired flows, DNS cache entries, and enforces table caps.
+// Prune drops expired flows, DNS cache entries, and pending authorizations.
 func (e *Engine) Prune() {
 	now := e.now()
 	flows := e.State.Runtime.Flows[:0]
@@ -218,6 +246,13 @@ func (e *Engine) Prune() {
 			delete(e.State.Runtime.DNSCache, k)
 		}
 	}
+	pending := e.State.Runtime.Pending[:0]
+	for _, p := range e.State.Runtime.Pending {
+		if p.ExpiresAt.After(now) {
+			pending = append(pending, p)
+		}
+	}
+	e.State.Runtime.Pending = pending
 }
 
 func (e *Engine) appendEvent(ev Event) Event {
