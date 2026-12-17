@@ -50,3 +50,17 @@ jobs:
           ./bin/rodentd --version
           ./bin/rodent-harness version
           ./bin/rodent-harness validate --config experiments/configs/scout-research.json
+
+      - name: Build container image
+        run: docker build -t rodent:ci .
+
+      - name: Container demo smoke test
+        run: |
+          docker run --rm rodent:ci bash -lc '
+            set -e
+            ./rodentd >/tmp/rodentd.log 2>&1 &
+            sleep 0.5
+            ./rodent-harness run --demo --config experiments/configs/scout-research.json --json
+          ' > /tmp/rodent-container-summary.json
+          cat /tmp/rodent-container-summary.json
+          grep -q '"status": "completed"' /tmp/rodent-container-summary.json

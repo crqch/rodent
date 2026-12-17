@@ -73,7 +73,10 @@ Prebuilt archives and checksums are on the [GitHub Releases](https://github.com/
 ```sh
 docker build -t rodent:beta .
 docker run --rm -it rodent:beta
-# inside: ./rodent-harness run --demo --config experiments/configs/scout-research.json
+# inside (binaries and demo lab are in the working directory and PATH):
+#   ./rodent reset
+#   ./rodentd &
+#   ./rodent-harness run --demo --config experiments/configs/scout-research.json
 ```
 
 A Dev Container config lives in `.devcontainer/`.

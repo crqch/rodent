@@ -67,8 +67,8 @@ for target in "${TARGETS[@]}"; do
   build_one "$goos" "$goarch" ./cmd/rodentd "$stage/rodentd" "github.com/crqch/rodent/internal/daemon.Version"
   build_one "$goos" "$goarch" ./cmd/rodent-harness "$stage/rodent-harness" "main.version"
 
-  cp LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md "$stage/"
-  cp -R experiments docs "$stage/"
+  cp LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md Dockerfile .dockerignore "$stage/"
+  cp -R experiments docs .devcontainer "$stage/"
   # Never ship local run artifacts if someone copied them into experiments/.
   rm -rf "$stage/experiments/runs" "$stage/experiments/workspaces"
 

@@ -24,9 +24,11 @@ FROM golang:1.24-bookworm
 
 RUN useradd --create-home --shell /bin/bash rodent
 COPY --from=build /out/rodent /out/rodentd /out/rodent-harness /usr/local/bin/
-COPY --chown=rodent:rodent LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md /home/rodent/lab/
+COPY --chown=rodent:rodent --from=build /out/rodent /out/rodentd /out/rodent-harness /home/rodent/lab/
+COPY --chown=rodent:rodent LICENSE README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md Dockerfile .dockerignore /home/rodent/lab/
 COPY --chown=rodent:rodent docs /home/rodent/lab/docs
 COPY --chown=rodent:rodent experiments /home/rodent/lab/experiments
+COPY --chown=rodent:rodent .devcontainer /home/rodent/lab/.devcontainer
 
 USER rodent
 WORKDIR /home/rodent/lab
