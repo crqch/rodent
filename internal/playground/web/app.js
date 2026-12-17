@@ -17,14 +17,12 @@ const byId = (id) => document.getElementById(id);
 const el = {
   scenarioCount: byId("scenario-count"),
   scenarioList: byId("scenario-list"),
-  providerState: byId("provider-state"),
   modeDemo: byId("mode-demo"),
   modeLive: byId("mode-live"),
   providerNote: byId("provider-note"),
   daemonLamp: byId("daemon-lamp"),
   daemonTitle: byId("daemon-title"),
   daemonDetail: byId("daemon-detail"),
-  daemonError: byId("daemon-error"),
   retryHealth: byId("retry-health"),
   appVersion: byId("app-version"),
 
@@ -372,7 +370,7 @@ async function api(path, opts = {}) {
   }
   if (res.status === 401) {
     markUnauthorized();
-    throw new ApiError(401, "unauthorized", "Session not authorized. Reopen the URL printed by rodent-harness ui.");
+    throw new ApiError(401, "unauthorized", "Session not authorized. Reopen the link printed by rodent-harness ui.");
   }
   if (!res.ok) {
     const env = payload && typeof payload === "object" && payload.error && typeof payload.error === "object" ? payload.error : null;
@@ -609,7 +607,8 @@ function liveUnavailableReason(scenario) {
   if (state.health.modes && state.health.modes.live === false) return "live mode is disabled by the server";
   if (state.health.live_key_available !== true) {
     const reason = state.health.live_key_error ? oneLine(state.health.live_key_error) : "";
-    return reason || "no live API key found";
+    if (!reason || reason.includes("API key not available")) return "add an API key to use live mode";
+    return reason;
   }
   return "";
 }
@@ -1015,7 +1014,7 @@ function renderScenarioList() {
 
   if (state.authRequired) {
     el.scenarioList.replaceChildren(
-      h("p", { class: "side-placeholder", text: "Reopen the URL printed by rodent-harness ui to load scenarios." })
+      h("p", { class: "side-placeholder", text: "Reopen the printed link to load scenarios." })
     );
     return;
   }
@@ -1038,9 +1037,10 @@ function renderScenarioList() {
     const tags = [];
     if (s.demo_available === true) {
       const turns = numOrNull(s.demo_turns);
-      tags.push(h("span", { class: "mini-tag mini-tag-demo", text: turns && turns > 0 ? `demo ×${turns}` : "demo" }));
+      const label = turns && turns > 0 ? `${turns} demo turns` : "demo";
+      const tip = turns && turns > 0 ? `${turns} scripted demo turns` : "Scripted demo provider";
+      tags.push(h("span", { class: "mini-tag mini-tag-demo", attrs: { title: tip }, text: label }));
     }
-    if (liveCapable(s)) tags.push(h("span", { class: "mini-tag mini-tag-live", text: "live" }));
 
     const button = h(
       "button",
@@ -1101,12 +1101,11 @@ function renderProvider() {
         ? "Demo mode is disabled by the server."
         : "This scenario has no scripted demo turns.";
   el.modeLive.title = avail.live ? "" : `Live disabled: ${liveUnavailableReason(s)}.`;
-  el.providerState.textContent = state.mode === "live" ? "Live" : "Demo";
-  el.providerState.classList.toggle("is-live", state.mode === "live");
 
   const frag = document.createDocumentFragment();
   if (state.authRequired) {
-    frag.appendChild(h("p", { class: "note-line", text: "Session locked. Reopen the printed URL to continue." }));
+    // The auth panel and sidebar status already explain how to recover; keep
+    // the provider note quiet instead of repeating the same instruction.
   } else if (!s) {
     frag.appendChild(
       h("p", {
@@ -1118,13 +1117,11 @@ function renderProvider() {
     if (locked) {
       frag.appendChild(h("p", { class: "note-line", text: "Provider is locked while a run is active." }));
     }
-    if (avail.demo) {
-      frag.appendChild(h("p", { class: "note-line", text: "Scripted demo turns — no API key or model cost." }));
-    } else {
+    if (!avail.demo) {
       frag.appendChild(
         h("p", {
           class: "note-line note-alert",
-          text: s.demo_available === true ? "Demo disabled by the server." : "Demo disabled: this scenario has no scripted demo turns.",
+          text: s.demo_available === true ? "Demo mode is disabled by the server." : "This scenario has no scripted demo turns.",
         })
       );
     }
@@ -1138,11 +1135,11 @@ function renderProvider() {
           frag.appendChild(h("p", { class: "note-line", text: "Live calls are billed by your model provider." }));
         }
       } else if (!state.health) {
-        frag.appendChild(h("p", { class: "note-line note-alert", text: "Live disabled: the playground API is unreachable." }));
-      } else {
-        const reason = liveUnavailableReason(s) || "no live API key found";
-        frag.appendChild(h("p", { class: "note-line note-alert" }, `Live disabled: ${reason}`));
-        if (state.health.live_key_available !== true) {
+        frag.appendChild(h("p", { class: "note-line note-alert", text: "Live is unavailable until the playground API reconnects." }));
+      } else if (state.health.live_key_available !== true) {
+        const raw = state.health.live_key_error ? oneLine(state.health.live_key_error) : "";
+        if (!raw || raw.includes("API key not available")) {
+          frag.appendChild(h("p", { class: "note-line note-alert", text: "Live needs an API key." }));
           frag.appendChild(
             h(
               "p",
@@ -1154,10 +1151,14 @@ function renderProvider() {
               "."
             )
           );
+        } else {
+          frag.appendChild(h("p", { class: "note-line note-alert", text: `Live key unavailable: ${raw}` }));
         }
+      } else {
+        frag.appendChild(h("p", { class: "note-line note-alert", text: liveUnavailableReason(s) || "Live is unavailable." }));
       }
     } else {
-      frag.appendChild(h("p", { class: "note-line", text: "Live disabled: no live provider is configured for this scenario." }));
+      frag.appendChild(h("p", { class: "note-line", text: "Live isn't available for this scenario." }));
     }
   }
   el.providerNote.replaceChildren(frag);
@@ -1169,12 +1170,10 @@ function renderSidebarStatus() {
   let lampClass = "lamp";
   let title = "Checking rodentd";
   let detail = "";
-  let errText = "";
 
   if (auth) {
-    lampClass += " is-down";
-    title = "Session not authorized";
-    detail = "Reopen the printed URL";
+    title = "Session locked";
+    detail = "Open the printed link";
   } else if (health && daemonReachable()) {
     lampClass += " is-up";
     if (state.activeRunId) lampClass += " is-busy";
@@ -1184,7 +1183,6 @@ function renderSidebarStatus() {
     lampClass += " is-down";
     title = "rodentd unreachable";
     detail = health.rodentd && health.rodentd.socket ? str(health.rodentd.socket) : "";
-    errText = health.rodentd && health.rodentd.error ? str(health.rodentd.error) : "";
   } else if (state.healthLoading) {
     lampClass += " is-checking";
     title = "Checking rodentd";
@@ -1193,17 +1191,15 @@ function renderSidebarStatus() {
     lampClass += " is-down";
     title = "Playground API unreachable";
     detail = "";
-    errText = state.healthError || "";
   }
 
   el.daemonLamp.className = lampClass;
   el.daemonTitle.textContent = title;
   el.daemonDetail.textContent = detail;
   el.daemonDetail.title = detail;
-  el.daemonError.hidden = !errText;
-  el.daemonError.textContent = errText;
 
   const busy = auth || state.healthLoading || state.retrying;
+  el.retryHealth.hidden = auth;
   el.retryHealth.disabled = busy;
   el.retryHealth.setAttribute("aria-busy", state.healthLoading || state.retrying ? "true" : "false");
 
@@ -1330,13 +1326,13 @@ function renderBrief() {
 }
 
 function runHintText() {
-  if (state.authRequired) return "Session not authorized. Reopen the URL printed by rodent-harness ui.";
+  if (state.authRequired) return "Session not authorized. Reopen the link printed by rodent-harness ui.";
   if (state.runActionPending) return "Sending the run request to the harness…";
   if (state.activeRunId) {
     const stopRequested = state.cancelPending || !!(state.viewedRun && state.viewedRun.cancel_requested);
     return stopRequested
-      ? "Stop requested. Waiting for the harness to write run_end."
-      : "A run is active. Editing and history are locked until it finishes or is canceled.";
+      ? "Stop requested. Waiting for the harness to finish the run."
+      : "Editing and history are locked until the run finishes or is canceled.";
   }
   const s = selectedScenario();
   if (!s) return "Select a scenario to run.";
@@ -1352,8 +1348,8 @@ function runHintText() {
     if (state.mode === "live") return `Live is unavailable: ${liveUnavailableReason(s)}.`;
     return s.demo_available === true ? "Demo mode is disabled by the server." : "This scenario has no scripted demo turns.";
   }
-  if (state.mode === "live") return "Live model — the API key stays server-side.";
-  return "Scripted demo turns — no API key or model cost.";
+  if (state.mode === "live") return "Live run — your API key stays on the server.";
+  return "Demo run — scripted turns, no API key or model cost.";
 }
 
 function renderRunControls() {
@@ -1556,8 +1552,8 @@ function renderTopbar() {
   el.topbarCancelBtn.hidden = true;
 
   if (state.authRequired) {
-    el.runStateTitle.textContent = "Session not authorized";
-    el.runStateSub.textContent = "Reopen the URL printed by rodent-harness ui to start a new session.";
+    el.runStateTitle.textContent = "Playground locked";
+    el.runStateSub.textContent = "Open the printed link to start a session.";
     updateDocumentTitle();
     return;
   }
@@ -1692,9 +1688,9 @@ function buildTimelineEmpty() {
       { class: "empty-text" },
       "Press ",
       h("strong", { text: `Run ${state.mode}` }),
-      " to open a run. Each model turn, verdict stamp, trace layer, and adapter result lands here as it happens."
+      " to send the first request through the lab."
     ),
-    h("p", { class: "empty-caption", text: "Nothing runs until you ask. Past runs stay in the Run log." })
+    h("p", { class: "empty-caption", text: "Past runs stay in the Run log." })
   );
 }
 
