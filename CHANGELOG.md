@@ -7,6 +7,31 @@ and releases use [Semantic Versioning](https://semver.org/). The `0.1.x` line is
 an experimental beta: configs, state files, and the data-plane API may change
 before `0.2.0`.
 
+## [Unreleased]
+
+### Added
+
+- **Local UI playground (`rodent-harness ui`)**: loopback-only single-user web
+  bench with an embedded, self-hosted frontend (no Node/CDN). Scenario gallery
+  from `experiments/scenarios.json`, Demo/Live provider toggle (keys stay
+  server-side), live causal timeline joining model turns → tool calls → policy
+  decisions/rule/trace layers → adapter results → final answer, cancel support,
+  run history reconstructed from `.rodent/runs/*.jsonl`, read-only Network and
+  Reachability tabs, and `interrupted` display for transcripts missing
+  `run_end`.
+- **Playground API** (`/api/v1/health`, `/scenarios`, `/runs`, `/runs/{id}`,
+  `/runs/{id}/events`, `/runs/{id}/cancel`, `/state`, `/reach`) with one
+  serialized active run, strict request validation, JSON error envelopes,
+  session-link token exchanged for an `HttpOnly`/`SameSite=Strict` cookie,
+  loopback `Host`/`Origin` and `X-Rodent-Request` checks, strict CSP, and DOM
+  text-only rendering of untrusted model/tool/trace data.
+- **Additive harness hooks**: `Runner.EventSink` for live transcript-record
+  observers and `RunOptions.Labels` stored in `run_start` (used for scenario
+  ids/titles and demo/live mode); `policy.SocketClient.Health` for daemon
+  preflight. `rodentd` and its data-plane endpoints are unchanged.
+- **Docs**: [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md) covering quickstart,
+  flags, scenario registry, local API, security model, and known gaps.
+
 ## [0.1.0-beta.1] - 2026-12-17
 
 First public beta of the rodent agent-network stack.

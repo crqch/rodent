@@ -97,6 +97,37 @@ real model. Use live mode below to explore actual model behavior. You can
 author your own demo script in `model.demo_turns`; arguments must be JSON
 object strings, and a final content turn ends the run.
 
+## Local UI playground
+
+`rodent-harness ui` opens a local-only web bench on `127.0.0.1` for the same
+configs, transcripts, and `rodentd` daemon. It needs no key in Demo mode and
+keeps your API key server-side in Live mode.
+
+```sh
+make build
+./bin/rodent reset
+./bin/rodentd &
+./bin/rodent-harness ui
+# open the printed http://127.0.0.1:<port>/?token=... URL in a browser
+```
+
+Pick one of the four scenarios from `experiments/scenarios.json`, leave the
+task as prefilled (or edit it), choose Demo/Live, and press Run. The timeline
+shows model turn → tool call → policy decision with code/flow/rule and trace
+layers (expandable rule evaluations) → adapter result (or "blocked before
+adapter") → final answer. The Network and Reach tabs read `.rodent/state.json`
+without mutating it; Run log reopens earlier runs from `.rodent/runs/*.jsonl`.
+
+Try the WAN guardrail in the UI: run **On-call · The dark WAN** and watch
+`message_synth` get `LINK_DOWN`; then run `./bin/rodent wan up incident-bridge`
+in a terminal and run the scenario again to see it delivered via
+`atlas-meridian` / `research-in-02`. Policy and WAN edits stay in the operator
+CLI. See [`../docs/PLAYGROUND.md`](../docs/PLAYGROUND.md) for flags, the
+scenario registry, API shape, and security notes.
+
+Build the UI server as part of `make build`; the frontend assets and fonts are
+embedded in `rodent-harness` (no Node or CDN needed).
+
 ## Live run with OpenCode Go
 
 Requirements: Go 1.24+ and an OpenCode Console API key (`oc_sk_...`) from a

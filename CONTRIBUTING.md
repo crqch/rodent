@@ -20,9 +20,10 @@ public issue.
 - **Propose an experiment**: a new `.net` manifest, harness config, fixture
   workspace, and expected allow/deny outcomes. Add it under `experiments/` and
   describe the scenario in your issue or PR.
-- **Share a UI/integration idea**: see
-  [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md) and open a
-  Discussion or issue before large UI/API changes.
+- **Improve the local playground or share an integration idea**: see
+  [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md) and
+  [`docs/UI_LAYER_PROPOSAL.md`](docs/UI_LAYER_PROPOSAL.md); open a Discussion
+  or issue before large UI/API changes.
 - **Fix bugs or improve docs**: keep changes focused and include tests when
   behavior changes.
 

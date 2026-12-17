@@ -56,6 +56,15 @@ These are the intended guarantees for this beta:
   (`OPENCODE_API_KEY` by default), or `~/.config/rodent/opencode.key`. Key
   files with group/other permissions are rejected; key values are never
   logged or written to transcripts. The model never receives the key.
+- **Local UI playground stays local and server-side.** `rodent-harness ui`
+  binds loopback only, accepts only scenario ids/tasks/modes (the browser cannot
+  choose config or socket paths), exchanges a random printed token for an
+  `HttpOnly`, `SameSite=Strict` cookie, rejects cross-origin/cross-site
+  requests, requires `X-Rodent-Request: 1` on POSTs, and serves a strict
+  self-only CSP. API keys remain in the Go process and are never returned to
+  the browser; run views and health expose only a boolean and non-secret source
+  label. The browser is limited to the scenario allowlist and cannot edit
+  policies or WAN state.
 
 ## Important limitations (not vulnerabilities)
 
@@ -83,8 +92,14 @@ These are the intended guarantees for this beta:
   app; paid/Go models are required for external harnesses.
 - **Windows is unsupported** in `0.1.x` (Unix sockets, `flock`, process
   groups). Use Linux, macOS, WSL, or the container.
-- **No UI or MCP bridge yet.** `rodentd` is not a model endpoint, and existing
-  coding harnesses cannot be made policy-enforced by pointing them at it.
+- **No hosted dashboard or MCP bridge.** The local playground is a loopback
+  single-user bench, not a remote service, and it adds no admin endpoints to
+  `rodentd`. `rodentd` is not a model endpoint, and existing coding harnesses
+  cannot be made policy-enforced by pointing them at it.
+- **The playground shares your user's authority.** `fs.*` and `cmd.run`
+  adapters launched from the UI run as your OS user, just like the CLI; do not
+  expose the loopback server to untrusted machines or users. See
+  [`docs/PLAYGROUND.md`](docs/PLAYGROUND.md).
 
 ## Adapter security notes
 
