@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,14 +110,40 @@ func (t *Tool) execCmdRun(ctx context.Context, call Call) (Result, error) {
 		"GOPATH=" + goPath,
 	}
 
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return Result{}, fmt.Errorf("create output pipe: %w", err)
+	}
 	buf := &cappedBuffer{limit: t.maxOutput}
-	cmd.Stdout = buf
-	cmd.Stderr = buf
-
+	cmd.Stdout = pw
+	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
 		return Result{}, fmt.Errorf("start program %q: %w", args.Program, err)
 	}
+	// The parent closes its write end; the child (and any descendants) hold
+	// the write end. Reading in a goroutine keeps Wait from blocking on
+	// inherited descriptors after the main process exits.
+	_ = pw.Close()
+	readDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(buf, pr)
+		_ = pr.Close()
+		close(readDone)
+	}()
+
 	waitErr := cmd.Wait()
+	// A command can exit 0 while leaving background descendants running. They
+	// may hold the output pipe open or mutate the workspace later, so always
+	// kill the whole process group after the main process exits.
+	killProcessGroupAfterWait(cmd)
+	select {
+	case <-readDone:
+	case <-time.After(2 * time.Second):
+		_ = pr.Close()
+		<-readDone
+	}
 	output := buf.String()
 
 	if waitErr != nil {

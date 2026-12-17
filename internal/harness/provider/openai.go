@@ -344,14 +344,26 @@ func parseRetryAfter(header http.Header) (time.Duration, bool) {
 	if value == "" {
 		return 0, false
 	}
-	seconds, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || seconds < 0 {
-		return 0, false
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds < 0 {
+			return 0, false
+		}
+		if seconds > int64(maxRetryAfter/time.Second) {
+			return maxRetryAfter, true
+		}
+		return time.Duration(seconds) * time.Second, true
 	}
-	if seconds > int64(maxRetryAfter/time.Second) {
-		return maxRetryAfter, true
+	if when, err := http.ParseTime(value); err == nil {
+		delay := time.Until(when)
+		if delay < 0 {
+			delay = 0
+		}
+		if delay > maxRetryAfter {
+			delay = maxRetryAfter
+		}
+		return delay, true
 	}
-	return time.Duration(seconds) * time.Second, true
+	return 0, false
 }
 
 func retryDelay(outcome attemptOutcome, attempt int, base time.Duration) time.Duration {

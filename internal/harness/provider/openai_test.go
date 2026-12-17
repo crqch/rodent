@@ -770,6 +770,16 @@ func TestRetryHelpers(t *testing.T) {
 			t.Errorf("parseRetryAfter(%q) = (%v, %v), want (%v, %v)", tt.value, got, ok, tt.want, tt.ok)
 		}
 	}
+	// HTTP-date form (RFC 7231): a past date means retry immediately.
+	header := http.Header{}
+	header.Set("Retry-After", time.Now().Add(-5*time.Second).UTC().Format(http.TimeFormat))
+	if got, ok := parseRetryAfter(header); !ok || got != 0 {
+		t.Errorf("parseRetryAfter(past HTTP date) = (%v, %v), want (0, true)", got, ok)
+	}
+	header.Set("Retry-After", time.Now().Add(5*time.Second).UTC().Format(http.TimeFormat))
+	if got, ok := parseRetryAfter(header); !ok || got < 3*time.Second || got > 6*time.Second {
+		t.Errorf("parseRetryAfter(future HTTP date) = (%v, %v), want ~5s true", got, ok)
+	}
 }
 
 func TestContextCancellationDuringRequest(t *testing.T) {

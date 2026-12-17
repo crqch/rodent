@@ -3,16 +3,20 @@ package toolkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -734,6 +738,41 @@ func TestCmdRun(t *testing.T) {
 		t.Errorf("timeout took %s, want under 4s", elapsed)
 	}
 
+	// Background descendants must not keep the call open or survive the main
+	// process exiting 0.
+	start = time.Now()
+	res, err = tool.Execute(ctx, Call{Args: jsonArgs(t, map[string]any{
+		"program": "sh",
+		"args":    []string{"-c", "sleep 30 >/dev/null 2>&1 & echo $! > bg.pid"},
+	})})
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatalf("run with background child: %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("background child kept cmd.run waiting for %s", elapsed)
+	}
+	pidData, rerr := os.ReadFile(filepath.Join(ws, "bg.pid"))
+	if rerr != nil {
+		t.Fatalf("read bg.pid: %v", rerr)
+	}
+	bgPID, perr := strconv.Atoi(strings.TrimSpace(string(pidData)))
+	if perr != nil || bgPID <= 0 {
+		t.Fatalf("bad background pid %q: %v", pidData, perr)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		killErr := syscall.Kill(bgPID, 0)
+		if errors.Is(killErr, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(bgPID, syscall.SIGKILL)
+			t.Fatalf("background descendant %d survived cmd.run (kill(0)=%v)", bgPID, killErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	// Output truncation.
 	truncTool := mustBuild(t, []Spec{{
 		Name:            "trunc",
@@ -1011,6 +1050,37 @@ func TestHTTPFetch(t *testing.T) {
 	}
 }
 
+func TestHTTPFetchPortRestriction(t *testing.T) {
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "server-one")
+	}))
+	defer srv1.Close()
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "server-two")
+	}))
+	defer srv2.Close()
+	u1, err := url.Parse(srv1.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := mustBuild(t, []Spec{{
+		Name:         "fetch",
+		Service:      "web.local",
+		Adapter:      "http.fetch",
+		AllowedHosts: []string{u1.Host}, // 127.0.0.1:<port of srv1> only
+		AllowPrivate: true,
+	}}, Options{})[0]
+	res, err := tool.Execute(context.Background(), Call{Args: jsonArgs(t, map[string]any{"url": srv1.URL})})
+	if err != nil || !strings.Contains(res.Output, "server-one") {
+		t.Fatalf("allowed server: res=%+v err=%v", res, err)
+	}
+	if _, err := tool.Execute(context.Background(), Call{Args: jsonArgs(t, map[string]any{"url": srv2.URL})}); err == nil {
+		t.Fatalf("fetch to same host on a different port succeeded, want allowlist port rejection")
+	} else if !strings.Contains(err.Error(), "not in allowed_hosts") {
+		t.Fatalf("unexpected port restriction error: %v", err)
+	}
+}
+
 func TestHostAllowlistMatching(t *testing.T) {
 	tool := mustBuild(t, []Spec{{
 		Name:    "f",
@@ -1026,23 +1096,44 @@ func TestHostAllowlistMatching(t *testing.T) {
 
 	cases := []struct {
 		host string
+		port string
 		want bool
 	}{
-		{"example.com", true},
-		{"EXAMPLE.COM", true},
-		{"api.example.org", true},
-		{"deep.api.example.org", true},
-		{"example.org", false},
-		{"badexample.org", false},
-		{"::1", true},
-		{"127.0.0.1", true},
-		{"other.example", false},
+		{"example.com", "8443", true},
+		{"EXAMPLE.COM", "8443", true},
+		{"example.com", "443", false},
+		{"example.com", "80", false},
+		{"api.example.org", "443", true},
+		{"deep.api.example.org", "443", true},
+		{"api.example.org", "8443", false},
+		{"example.org", "443", false},
+		{"badexample.org", "443", false},
+		{"::1", "8080", true},
+		{"::1", "80", false},
+		{"127.0.0.1", "80", true},
+		{"127.0.0.1", "443", true},
+		{"other.example", "443", false},
 	}
 	for _, tc := range cases {
-		if got := tool.hostAllowed(tc.host); got != tc.want {
-			t.Errorf("hostAllowed(%q) = %v, want %v", tc.host, got, tc.want)
+		if got := tool.hostAllowed(tc.host, tc.port); got != tc.want {
+			t.Errorf("hostAllowed(%q, %q) = %v, want %v", tc.host, tc.port, got, tc.want)
 		}
 	}
+	if got := effectivePort(mustURL(t, "https://api.example.org/v1")); got != "443" {
+		t.Errorf("effectivePort(https default) = %q, want 443", got)
+	}
+	if got := effectivePort(mustURL(t, "http://api.example.org:8080/v1")); got != "8080" {
+		t.Errorf("effectivePort(explicit) = %q, want 8080", got)
+	}
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
 
 func TestIsPublicIP(t *testing.T) {
@@ -1073,6 +1164,14 @@ func TestIsPublicIP(t *testing.T) {
 		{"fec0::1", false},
 		{"ff02::1", false},
 		{"2001:db8::1", false},
+		{"64:ff9b::7f00:1", false},                      // NAT64 -> 127.0.0.1
+		{"64:ff9b:1::a00:1", false},                     // local-use NAT64 -> 10.0.0.1
+		{"2002:7f00:1::", false},                        // 6to4 -> 127.0.0.1
+		{"2002:0a00:0001::", false},                     // 6to4 -> 10.0.0.1
+		{"2002:0808:0808::", true},                      // 6to4 -> 8.8.8.8
+		{"2001:0:4136:e378:8000:63bf:3fff:fdd2", false}, // Teredo doc/private embedded
+		{"2001:0:0808:0808:0000:0000:fefe:fefe", true},  // Teredo public server+client
+		{"100::1", false},                               // discard-only prefix
 	}
 	for _, tc := range cases {
 		ip := net.ParseIP(tc.ip)

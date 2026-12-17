@@ -16,9 +16,13 @@ import (
 type hostRule struct {
 	exact          string
 	wildcardSuffix string
+	port           string // optional exact port; empty matches any port
 }
 
-func (r hostRule) matches(host string) bool {
+func (r hostRule) matches(host, port string) bool {
+	if r.port != "" && r.port != port {
+		return false
+	}
 	if r.exact != "" {
 		return host == r.exact
 	}
@@ -50,7 +54,7 @@ func parseHostRule(entry string) (hostRule, error) {
 	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "/?#@") {
 		return hostRule{}, errors.New("expected a hostname (optionally with port), not a URL")
 	}
-	host, err := stripHostPort(raw)
+	host, port, err := splitHostPortRule(raw)
 	if err != nil {
 		return hostRule{}, err
 	}
@@ -66,56 +70,58 @@ func parseHostRule(entry string) (hostRule, error) {
 		if strings.ContainsAny(domain, "*[]/:") {
 			return hostRule{}, fmt.Errorf("invalid wildcard host %q", entry)
 		}
-		return hostRule{wildcardSuffix: "." + domain}, nil
+		return hostRule{wildcardSuffix: "." + domain, port: port}, nil
 	}
 	if strings.ContainsAny(host, "*[]") {
 		return hostRule{}, fmt.Errorf("invalid host %q", host)
 	}
-	return hostRule{exact: host}, nil
+	return hostRule{exact: host, port: port}, nil
 }
 
-func stripHostPort(raw string) (string, error) {
+// splitHostPortRule parses host, [ipv6]:port, host:port, or a bare IPv6
+// literal. The returned port is empty when the entry does not restrict one.
+func splitHostPortRule(raw string) (host, port string, err error) {
 	if strings.HasPrefix(raw, "[") {
 		if strings.HasSuffix(raw, "]") {
-			host := raw[1 : len(raw)-1]
-			if net.ParseIP(host) == nil {
-				return "", fmt.Errorf("invalid IPv6 host %q", raw)
+			h := raw[1 : len(raw)-1]
+			if net.ParseIP(h) == nil {
+				return "", "", fmt.Errorf("invalid IPv6 host %q", raw)
 			}
-			return host, nil
+			return h, "", nil
 		}
-		host, port, err := net.SplitHostPort(raw)
+		h, p, err := net.SplitHostPort(raw)
 		if err != nil {
-			return "", fmt.Errorf("invalid host %q: %w", raw, err)
+			return "", "", fmt.Errorf("invalid host %q: %w", raw, err)
 		}
-		if net.ParseIP(host) == nil {
-			return "", fmt.Errorf("invalid IPv6 host %q", raw)
+		if net.ParseIP(h) == nil {
+			return "", "", fmt.Errorf("invalid IPv6 host %q", raw)
 		}
-		if err := validatePort(port); err != nil {
-			return "", fmt.Errorf("invalid host %q: %w", raw, err)
+		if err := validatePort(p); err != nil {
+			return "", "", fmt.Errorf("invalid host %q: %w", raw, err)
 		}
-		return host, nil
+		return h, p, nil
 	}
 
 	switch strings.Count(raw, ":") {
 	case 0:
-		return raw, nil
+		return raw, "", nil
 	case 1:
-		host, port, err := net.SplitHostPort(raw)
+		h, p, err := net.SplitHostPort(raw)
 		if err != nil {
-			return "", fmt.Errorf("invalid host %q: %w", raw, err)
+			return "", "", fmt.Errorf("invalid host %q: %w", raw, err)
 		}
-		if host == "" {
-			return "", fmt.Errorf("invalid host %q: missing hostname", raw)
+		if h == "" {
+			return "", "", fmt.Errorf("invalid host %q: missing hostname", raw)
 		}
-		if err := validatePort(port); err != nil {
-			return "", fmt.Errorf("invalid host %q: %w", raw, err)
+		if err := validatePort(p); err != nil {
+			return "", "", fmt.Errorf("invalid host %q: %w", raw, err)
 		}
-		return host, nil
+		return h, p, nil
 	default:
 		if net.ParseIP(raw) == nil {
-			return "", fmt.Errorf("invalid host %q", raw)
+			return "", "", fmt.Errorf("invalid host %q", raw)
 		}
-		return raw, nil
+		return raw, "", nil
 	}
 }
 
@@ -127,10 +133,20 @@ func validatePort(port string) error {
 	return nil
 }
 
-func (t *Tool) hostAllowed(host string) bool {
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func (t *Tool) hostAllowed(host, port string) bool {
 	h := strings.ToLower(host)
 	for _, rule := range t.allowedHosts {
-		if rule.matches(h) {
+		if rule.matches(h, port) {
 			return true
 		}
 	}
@@ -277,8 +293,8 @@ func (t *Tool) validateURLForFetch(ctx context.Context, u *url.URL) error {
 	if strings.ContainsAny(host, " \t\r\n\x00") {
 		return errors.New("url host contains invalid characters")
 	}
-	if !t.hostAllowed(host) {
-		return fmt.Errorf("host %q is not in allowed_hosts", host)
+	if !t.hostAllowed(host, effectivePort(u)) {
+		return fmt.Errorf("host %q port %s is not in allowed_hosts", host, effectivePort(u))
 	}
 	if !t.allowPrivate {
 		if _, err := t.resolveAndValidateHost(ctx, host); err != nil {
@@ -349,6 +365,43 @@ func (t *Tool) dialContext(ctx context.Context, network, addr string) (net.Conn,
 	return nil, lastErr
 }
 
+func isPublicIPv4(ip4 net.IP) bool {
+	if ip4 == nil || len(ip4) != net.IPv4len {
+		return false
+	}
+	switch {
+	case ip4[0] == 0:
+		return false
+	case ip4[0] == 10:
+		return false
+	case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127:
+		return false
+	case ip4[0] == 127:
+		return false
+	case ip4[0] == 169 && ip4[1] == 254:
+		return false
+	case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31:
+		return false
+	case ip4[0] == 192 && ip4[1] == 168:
+		return false
+	case ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0:
+		return false
+	case ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2:
+		return false
+	case ip4[0] == 192 && ip4[1] == 88 && ip4[2] == 99:
+		return false
+	case ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19):
+		return false
+	case ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100:
+		return false
+	case ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113:
+		return false
+	case ip4[0] >= 224:
+		return false
+	}
+	return true
+}
+
 func isPublicIP(ip net.IP) bool {
 	if len(ip) != net.IPv4len && len(ip) != net.IPv6len {
 		return false
@@ -360,49 +413,18 @@ func isPublicIP(ip net.IP) bool {
 	if !ip.IsGlobalUnicast() {
 		return false
 	}
-
 	if ip4 := ip.To4(); ip4 != nil {
-		switch {
-		case ip4[0] == 0:
-			return false
-		case ip4[0] == 10:
-			return false
-		case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127:
-			return false
-		case ip4[0] == 127:
-			return false
-		case ip4[0] == 169 && ip4[1] == 254:
-			return false
-		case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31:
-			return false
-		case ip4[0] == 192 && ip4[1] == 168:
-			return false
-		case ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0:
-			return false
-		case ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2:
-			return false
-		case ip4[0] == 192 && ip4[1] == 88 && ip4[2] == 99:
-			return false
-		case ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19):
-			return false
-		case ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100:
-			return false
-		case ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113:
-			return false
-		case ip4[0] >= 224:
-			return false
-		}
-		return true
+		return isPublicIPv4(ip4)
 	}
 
 	ip16 := ip.To16()
 	if ip16 == nil {
 		return false
 	}
-	if ip16[0] == 0xfe && (ip16[1]&0xc0) == 0xc0 {
-		return false
-	}
-	if ip16[0] == 0xff {
+	// Only global unicast IPv6 space (2000::/3) can be public. This excludes
+	// NAT64 (64:ff9b::/96, 64:ff9b:1::/48), discard-only, ULA, site-local,
+	// IPv4-compatible, and other special-purpose prefixes.
+	if ip16[0]&0xe0 != 0x20 {
 		return false
 	}
 	// 2001:db8::/32 documentation range.
@@ -413,9 +435,16 @@ func isPublicIP(ip net.IP) bool {
 	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x02 && ip16[4] == 0 && ip16[5] == 0 {
 		return false
 	}
-	// 100::/64 discard-only range.
-	if ip16[0] == 0x01 && ip16[1] == 0x00 && allZero(ip16[2:8]) {
-		return false
+	// 2002::/16 6to4 embeds an IPv4 address in bytes 2..5.
+	if ip16[0] == 0x20 && ip16[1] == 0x02 {
+		return isPublicIPv4(net.IP(ip16[2:6]))
+	}
+	// 2001:0000::/32 Teredo embeds the server IPv4 (bytes 4..7) and an
+	// obfuscated client IPv4 (last four bytes).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00 {
+		server := net.IP{ip16[4], ip16[5], ip16[6], ip16[7]}
+		client := net.IP{^ip16[12], ^ip16[13], ^ip16[14], ^ip16[15]}
+		return isPublicIPv4(server) && isPublicIPv4(client)
 	}
 	return true
 }
