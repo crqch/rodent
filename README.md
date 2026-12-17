@@ -4,7 +4,13 @@
 
 **A userspace network emulator for agent workflows.** Agents are hosts on VLANs, tools are services, and every request is a packet that has to earn its way through egress filters, 802.1Q switch ports, edge routers, WAN peerings, and destination ingress filters. Default deny.
 
-`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (a single Go binary, a state file, a CLI, and a packet-forwarding core), not a web control plane.
+`rodent` is an experiment in transferring familiar network machinery to agent permissions and tool use. Instead of a flat list of "enabled tools", an agent's world is a routed network: it can only talk to what its VLAN, its firewall chain, the routing table, and the active WAN peerings allow. The project is deliberately a systems emulator (small Go binaries, a state file, a CLI, and a packet-forwarding core), not a web control plane.
+
+The repository contains three cooperating binaries:
+
+- **`rodent`** — the emulator and operator CLI: topology, trace, firewall, WAN, DNS, conntrack, reachability, monitor.
+- **`rodentd`** — a Unix-socket data-plane gateway. Harnesses can submit `authorize`/`complete` requests; admin operations stay in the operator CLI.
+- **`rodent-harness`** — an LLM agent loop (OpenCode Go / OpenAI-compatible Chat Completions by default) that turns model tool calls into network requests and executes real tool adapters only after `rodentd` allows the flow.
 
 ```
 $ rodent trace scout web.search --data "rust async runtimes"
@@ -29,11 +35,13 @@ DELIVERED  fl-000001  ttl 64 · 8 packets · 19 B → 72 B
 Requirements: **Go 1.24+** on a Unix-like OS (the state file lock uses `flock`). There are no third-party dependencies.
 
 ```sh
-# install into $(go env GOPATH)/bin
+# install binaries into $(go env GOPATH)/bin
 go install github.com/crqch/rodent/cmd/rodent@latest
+go install github.com/crqch/rodent/cmd/rodentd@latest
+go install github.com/crqch/rodent/cmd/rodent-harness@latest
 
 # or build from a checkout:
-make build                 # builds bin/rodent
+make build                 # builds bin/rodent, bin/rodentd, bin/rodent-harness
 ./bin/rodent map           # first run auto-initializes .rodent/state.json
 ./bin/rodent trace scout web.search --data "rust async runtimes"
 ./bin/rodent reach         # dry-run audit: what can every agent reach right now?
@@ -319,6 +327,126 @@ Exit codes: `0` for any completed trace (delivered **or** blocked), `1` for runt
 
 ---
 
+## Agent harness and daemon
+
+`rodent` decides and traces; the other two binaries make a real model use that decision. `rodentd` exposes only the data plane over a Unix socket, and `rodent-harness` is an LLM agent loop whose tool executions are gated by it.
+
+```text
+OpenAI-compatible model (OpenCode Go by default)
+        │  Chat Completions + function/tool schemas
+        ▼
+rodent-harness (loop · provider client · policy client · tool adapters · transcripts · budgets)
+        │  POST /v1/authorize  ──▶  rodentd  ──▶  engine.Authorize  ──▶  .rodent/state.json (+ pending flow)
+        │  ◀── allowed? + code + flow_id + trace
+        │  execute real adapter ONLY when allowed
+        │  POST /v1/complete   ──▶  rodentd  ──▶  engine.Complete   ──▶  flow · bytes · WAN stats · event
+        ▼
+workspace files / allowlisted commands / allowlisted HTTP / synthetic replies
+```
+
+The operator CLI (`rodent fw`, `rodent wan`, `rodent monitor`, …) and `rodentd` share `.rodent/state.json` and `<state>.lock`. `rodentd` loads state fresh under `flock` for every request and writes it atomically, so you can change a firewall rule or bring up a WAN link while the daemon is running; the next harness request sees the change. Pending authorizations live in the state file with a two-minute expiry.
+
+### `rodentd` data-plane API
+
+```sh
+./bin/rodentd [--socket PATH] [--state PATH] [--version]
+# defaults: --socket .rodent/rodentd.sock  --state .rodent/state.json
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /v1/health` | Liveness (`{"status":"ok","version":"0.1.0"}`). |
+| `POST /v1/authorize` | `{agent, target, payload, protocol?, port?, ttl?, max_payload?}` → `{allowed, flow_id, verdict, code, trace}`. Blocked decisions return HTTP 200 with `allowed:false` and a final trace. |
+| `POST /v1/complete` | `{flow_id, response, bytes_resp, summary?, synthetic?}` → final trace. Missing/expired flow ids return `404 pending_not_found`. |
+
+There are **no admin endpoints**. The daemon cannot edit topology, firewall rules, or WAN state, and the harness never receives the operator CLI's authority. Errors use `{"error":{"type","message"}}` envelopes; request bodies are bounded to 8 MiB and decoded strictly.
+
+### `rodent-harness`
+
+```sh
+./bin/rodent-harness run --config experiments/configs/scout-research.json
+./bin/rodent-harness validate --config experiments/configs/scout-research.json
+./bin/rodent-harness version
+```
+
+The model-facing UX stays normal function calling: the harness sends tool schemas and receives `tool_calls`. For each call it then:
+
+1. Maps the tool name to its configured network **service** (for example `web_search` → `web.search.atlas.rodent`) and canonicalizes the arguments JSON into the network payload.
+2. Calls `rodentd /v1/authorize` with the run's pinned `agent` identity. The model can never choose a different source agent.
+3. On `allowed:false`: records the decision, returns a `network_blocked` tool result to the model, and **does not execute the adapter**. The `denial_detail` setting controls what the model sees: `code` (default: error + code + flow id), `trace` (full trace), or `none` (generic error).
+4. On `allowed:true`: executes the configured real adapter, then calls `rodentd /v1/complete` with the actual response byte count, a short preview/summary for the trace, and the real tool output. Policy or completion failures are fatal to the run rather than silently bypassing audit.
+5. Feeds the tool result back to the model and continues until a final answer or a limit/error.
+
+#### Default model configuration
+
+- Provider: OpenAI-compatible Chat Completions
+- Base URL: `https://opencode.ai/inference/go/openai/v1` (OpenCode Go)
+- Model: `deepseek-v4.1-flash`
+- API key: read from `OPENCODE_API_KEY` (never stored in config); create a Models-only Console API key
+- Headers: `User-Agent: rodent-harness/0.1`, `x-opencode-session: ses_<stable per-run id>` for Go routing/prompt caching
+
+`--model`, `--base-url`, and `--api-key-env` (or the config) switch to another OpenAI-compatible endpoint or model. OpenCode Go's free-tier chat models are only usable inside the OpenCode app; paid/Go models work through this API. Usage limits, `usage.opencode.allowance`, and retries (`429`/`5xx` with `Retry-After`) are handled by the provider client.
+
+#### Safe real tool adapters
+
+A tool entry in the config maps a model function name to a service and an adapter. Adapter defaults provide the JSON schema unless `parameters` overrides it.
+
+| Adapter | Behaviour | Guardrails |
+|---|---|---|
+| `synthetic` | Template reply; no side effects. | None needed. Used for the lab's synthetic services and for testing blocked calls. |
+| `fs.read`, `fs.write`, `fs.list` | Real UTF-8 file read/write/list. | Confined to the workspace root; rejects traversal, absolute paths, symlink escapes, binary reads, oversize files (256 KiB default); atomic writes. |
+| `cmd.run` | Real subprocess `{program, args}`. | Exact program allowlist, no shell, workspace cwd, timeout, capped combined output, minimal sanitized env with temporary HOME/TMPDIR/caches (no inherited secrets). |
+| `http.fetch` | Real HTTP(S) GET/POST. | Host allowlist (exact or `*.domain`), public-IP-only by default with DNS-rebinding-guarded dialing (explicit `allow_private` opt-in for tests), redirect revalidation, timeout, capped body. |
+
+`fs.*` and `cmd.run` are **process-level restrictions, not a kernel sandbox**: an allowlisted program still runs as your user. Keep untrusted commands or code in a container/VM, and do not expose programs whose arguments can escape the workspace intent. `http.fetch` is implemented and tested but is not mapped in the default experiment configs.
+
+Example config excerpt:
+
+```json
+{
+  "agent": "builder",
+  "model": { "base_url": "https://opencode.ai/inference/go/openai/v1", "model": "deepseek-v4.1-flash", "api_key_env": "OPENCODE_API_KEY" },
+  "policy": { "socket": ".rodent/rodentd.sock" },
+  "system_prompt": "You are Builder on the Northstar Build VLAN...",
+  "task": "Fix the failing Go test and run it.",
+  "tools": [
+    { "name": "repo_read", "service": "repo.read.northstar.rodent", "adapter": "fs.read" },
+    { "name": "repo_write", "service": "repo.write.northstar.rodent", "adapter": "fs.write" },
+    { "name": "ci_run", "service": "ci.run.northstar.rodent", "adapter": "cmd.run", "allowed_programs": ["go"] },
+    { "name": "web_search", "service": "web.search.atlas.rodent", "adapter": "synthetic" }
+  ],
+  "limits": { "max_turns": 16, "max_tool_calls": 24, "max_total_tokens": 150000, "max_allowance_usd": 3.0, "max_wall_seconds": 300 },
+  "workspace": "experiments/fixtures/workspace",
+  "ephemeral_workspace": true,
+  "transcript_dir": ".rodent/runs",
+  "denial_detail": "code"
+}
+```
+
+Configs are strict JSON (unknown fields rejected). `ephemeral_workspace: true` copies the workspace fixture into `<transcript_dir>/workspaces/<run-id>/workspace` (default `.rodent/runs/workspaces/<run-id>/workspace`) before building tools, so mutating runs never dirty the repo fixture.
+
+#### Live run
+
+```sh
+make build
+export OPENCODE_API_KEY=oc_sk_...
+./bin/rodent reset
+./bin/rodentd &       # Unix socket .rodent/rodentd.sock
+./bin/rodent-harness validate --config experiments/configs/scout-research.json
+./bin/rodent-harness run --config experiments/configs/scout-research.json
+```
+
+Run from the repository root. Each run writes a JSONL audit transcript to `.rodent/runs/<run-id>.jsonl` (ignored by git) containing `run_start`, `model_response`, `policy_decision`, `tool_result`, `policy_complete`, `tool_error`, and `run_end` records. Tool calls are bounded by `limits`; exceeding turns, tool calls, wall clock, total tokens, or OpenCode allowance stops the run with `status: "limit_exceeded"`. Exit codes: `0` completed (even with denied tool calls), `1` runtime/config/limit error, `2` usage error. `--json` prints only the run summary.
+
+Ready-made scenarios and the offline end-to-end test flow are in [`experiments/README.md`](experiments/README.md):
+
+- `scout-research` — synthetic research, sandbox command across VLAN 20, denied local shell.
+- `builder-workspace` — real `fs.read`/`fs.write`/`cmd.run` fix a fixture Go test in an ephemeral workspace.
+- `reviewer-guardrail` — a real `fs.write` adapter mapped to `repo.write` is denied by `build-eg-10` and never executes.
+- `oncall-wan` — `message_synth` returns `LINK_DOWN` until `rodent wan up incident-bridge`, then succeeds over the WAN.
+
+---
+
 ## The manifest language
 
 A lab is described by a declarative `.net` manifest. Block headers carry an ID and an optional quoted display name; properties are one per line; blocks are closed by `}` on its own line. `#` starts a comment. Quote strings with spaces or escapes. Errors are reported with line numbers, and semantic validation collects all problems in one pass. This complete one-site manifest is valid as-is:
@@ -388,13 +516,22 @@ The complete annotated manifest for the default lab is [`lab/agentnet.net`](lab/
 ## Architecture
 
 ```
-cmd/rodent/            thin entry point
-internal/manifest/     .net tokenizer, parser, block compiler, rule IDs
-internal/model/        topology types, normalization, validation, selectors, CIDR/MAC helpers
-internal/netstack/     Ethernet II + 802.1Q, IPv4, TCP, UDP codecs and checksums
-internal/engine/       emulator core: state, DNS, RIB, firewall, packet walk, conntrack
-internal/cli/          commands, flock state store, ANSI/JSON rendering, monitor, reachability
-lab/                   embedded default manifest
+cmd/rodent/                  operator CLI entry point
+cmd/rodentd/                 Unix-socket data-plane daemon entry point
+cmd/rodent-harness/          LLM agent loop CLI entry point
+internal/manifest/           .net tokenizer, parser, block compiler, rule IDs
+internal/model/              topology types, normalization, validation, selectors, CIDR/MAC helpers
+internal/netstack/           Ethernet II + 802.1Q, IPv4, TCP, UDP codecs and checksums
+internal/engine/             emulator core: state, DNS, RIB, firewall, packet walk, conntrack,
+                             Authorize/Complete policy seam with serializable pending flows
+internal/cli/                commands, flock state store, ANSI/JSON rendering, monitor, reachability
+internal/policy/             data-plane API request/response types and UDS SocketClient
+internal/daemon/             rodentd HTTP handler, UDS lifecycle, CLI-compatible state locking
+internal/harness/            config, agent loop, transcripts, budgets, workspace copy
+internal/harness/provider/   OpenAI-compatible Chat Completions client (OpenCode Go default)
+internal/harness/toolkit/    synthetic, fs.*, cmd.run, and http.fetch adapters
+lab/                         embedded default manifest
+experiments/                 harness configs, fixture workspace, experiment notes
 ```
 
 No third-party Go modules are used.
@@ -408,8 +545,10 @@ No third-party Go modules are used.
 5. Push the frame through the site switch. The switch re-parses and validates the frame, checks the VLAN tag against the ingress port, learns the source MAC into the per-VLAN FDB, and either unicasts to a known port or floods within the VLAN/trunk.
 6. If the destination is on another LAN, consult the edge router's RIB (`BuildRIB`): connected VLAN prefixes plus peer prefixes from active WAN links. Lookup is longest prefix with connected-route preference. If there is no route, distinguish a withdrawn/down peering (`LINK_DOWN`) from a missing peering (`NO_ROUTE`).
 7. For same-site inter-VLAN traffic: evaluate destination ingress, then `NextHopFrame` rewrites L2 headers, changes the VLAN tag, decrements TTL, and recomputes the IPv4 checksum. For cross-site traffic: the source edge router pushes a TTL-decremented, untagged frame addressed to the peer overlay, the WAN step records transit, the destination edge evaluates ingress, then rewrites and forwards into the destination VLAN. A TTL that reaches zero before forwarding produces `TTL_EXCEEDED` (and a WAN transit is charged if the SYN already crossed the link).
-8. The destination switch forwards to the host's access port. The listener check rejects a protocol/port with no listener (`PORT_UNREACHABLE`) even if firewall rules allowed it. Otherwise, a synthetic reply is rendered from the tool's template, return-path learning updates FDB/ARP, a TCP/UDP lifecycle step is recorded, an `ESTABLISHED` flow is inserted (5 minute expiry, capped at 200), WAN counters are updated, and an event is appended.
-9. Save state atomically (temp file + rename, mode 0644) unless `--dry-run`, release the lock, and render the trace.
+8. The destination switch forwards to the host's access port. The listener check rejects a protocol/port with no listener (`PORT_UNREACHABLE`) even if firewall rules allowed it.
+9. Up to that point the engine has been running `Authorize`: an allowed request is stored in `runtime.pending` with its trace and expires after two minutes; a blocked request is already final (event appended, no flow). For `rodent trace`, the wrapper now synthesizes the tool template reply and calls `Complete`. For `rodent-harness`, the harness runs the real adapter in between and calls `Complete` with the real byte count and summary.
+10. `Complete` removes the pending record, updates return-path FDB/ARP learning, appends TCP/UDP, SVC and CT steps, inserts an `ESTABLISHED` flow (5 minute expiry, capped at 200), updates WAN counters, and appends the delivered event.
+11. Save state atomically (temp file + rename, mode 0644) unless `--dry-run`, release the lock, and render the trace.
 
 ### State layout
 
@@ -417,9 +556,9 @@ No third-party Go modules are used.
 
 - `manifest_name`, `manifest_text` snapshot, `applied_at`;
 - the compiled topology, including rule hit counters and link statuses;
-- runtime tables: `fdb`, `arp`, `flows` (conntrack), `events` (ring of 500), `dns_cache` (positive answers), `link_stats` (flows, packets, bytes), and monotonically increasing flow/event counters.
+- runtime tables: `fdb`, `arp`, `flows` (conntrack), `events` (ring of 500), `dns_cache` (positive answers), `link_stats` (flows, packets, bytes), `pending` (authorized flows awaiting `Complete`, 2 minute expiry), and monotonically increasing flow/event counters.
 
-Concurrency is handled with an advisory exclusive lock on `<state>.lock`; mutations are serialized. `rodent monitor` takes no lock, relies on atomic replacement, detects counter rewinds after `reset`/`apply`, and prints a marker before following the new log. Timers are logical: expired flows and DNS cache entries are pruned whenever a command loads and uses the engine, not by a background daemon. With a fixed clock (as in tests), everything is deterministic.
+Concurrency is handled with an advisory exclusive lock on `<state>.lock`; mutations are serialized. `rodentd` acquires the same lock, reloads state for each data-plane request, and saves atomically, so operator CLI commands and a running daemon stay consistent. `rodent monitor` takes no lock, relies on atomic replacement, detects counter rewinds after `reset`/`apply`, and prints a marker before following the new log. Timers are logical: expired flows, pending authorizations, and DNS cache entries are pruned whenever a command or request loads and uses the engine, not by a background sweeper. With a fixed clock (as in tests), everything is deterministic.
 
 ### Real vs. modeled
 
@@ -433,9 +572,9 @@ Concurrency is handled with an advisory exclusive lock on `<state>.lock`; mutati
 
 **Modeled or simplified (on purpose):**
 
-- Tools do not execute real side effects. Their replies come from templates in the manifest, marked synthetic throughout.
+- In `rodent trace` and the harness's `synthetic` adapter, tool replies come from templates in the manifest, marked synthetic throughout. Real side effects happen only through harness adapters (`fs.*`, `cmd.run`, `http.fetch`) after the network authorizes the flow; the emulator never sees tool credentials or real tool content beyond the summary/bytes reported to `Complete`.
 - The TCP SYN is a real validated frame that traverses the data plane. After delivery, the remaining handshake/data/close steps are accounted logically (8 packets for TCP, 2 for UDP); byte counters are payload bytes for flows and an estimated wire size for WAN stats.
-- There are no kernel sockets, TUN/TAP devices, or real network namespaces. Control is a CLI/state-file interface plus `--json`; agents can be gated by invoking `rodent --json trace`.
+- There are no kernel sockets, TUN/TAP devices, or real network namespaces. Control is a CLI/state-file interface, `--json`, and the `rodentd` Unix-socket data-plane API. Tool execution is real only inside the harness adapters; `fs.*`/`cmd.run` are process-level restrictions, not an OS sandbox.
 - No IP fragmentation, IPv6, NAT, TCP window/congestion/retransmission state, or multi-hop WAN transit. RIBs are derived from link state (the control-plane effect of BGP) rather than speaking BGP.
 - DNS resolution uses an in-process resolver with split-horizon zones, CNAMEs, search domains, and a positive cache; it does not put DNS queries on the wire as UDP port 53 packets. UDP is supported for tools, where the datagram carrying the payload is encoded and checksum-verified.
 - No negative DNS caching; cache entries expire by TTL only.
@@ -453,6 +592,9 @@ The test suite covers:
 - **manifest**: the full built-in lab, defaults (gateway, domain, port, reply, risk), syntax errors with line numbers, aggregated semantic errors (duplicate VLANs, overlapping LANs, unknown selectors/aliases/firewall targets, gateway conflicts), protocol/port parsing.
 - **engine**: local allow with ARP/FDB/flood behavior and cache hits on repeat, explicit and default egress deny, inter-VLAN routing with ingress allow, cross-site enable/deny, IPv4 literal destinations, TTL 1/2/3 behavior, port unreachable, UDP tool path, WAN down route withdrawal and flow purge, DNS qualification/CNAME/cache expiry/remote metadata, firewall add/move/toggle/remove and first-match ordering, flow expiry and event ring cap, clone isolation.
 - **CLI**: end-to-end trace/dry-run/JSON, flag-like `--data` values, firewall edits, WAN toggling, reach tool (and its zero side effects), apply/init/reset, invalid manifests preserving state, usage errors and help.
+- **engine policy seam**: `Authorize`/`Complete` lifecycle, pending persistence across JSON reload, blocked-completion rejection, pending expiry, `MaxPayload`, real non-synthetic completions with custom bytes/summaries, WAN charging deferred to completion.
+- **policy client and daemon**: UDS HTTP client, error envelopes, health, authorize/complete lifecycle, blocked flows, fresh state load per request, CLI-compatible state locking, corrupt state/error codes, strict body limits, UDS socket lifecycle/stale-socket handling.
+- **harness**: config defaults/strict validation, provider request/response shape and OpenCode headers, retries and usage/allowance parsing, synthetic/fs/cmd/http adapters with path-traversal/symlink/env/SSRF/redirect/truncation tests, agent-loop allow/deny/invalid-args/limits/policy-error cases, ephemeral workspace isolation, and end-to-end tests with a fake OpenAI-compatible server + real daemon + real workspace tools (builder, reviewer guardrail, WAN CLI interop).
 
 ---
 
@@ -461,4 +603,4 @@ The test suite covers:
 - **Why default deny at both ends?** Egress controls what an agent may attempt; ingress controls what a VLAN exposes to peers, other VLANs, and WAN sites. Intra-VLAN traffic is switched locally and filtered only by the source VLAN's egress chain; the moment a flow crosses a VLAN or site boundary, the destination ingress chain is authoritative.
 - **Why make remote DNS resolve when the WAN is down?** It cleanly separates name resolution from forwarding. Failures then point at the actual broken layer (`LINK_DOWN` / `NO_ROUTE`), and `rodent reach --all` shows the difference.
 - **Why deterministic MACs and overlay `/30`s?** Reproducible traces, readable tables, and testability without a daemon. MAC `02:42:<a.b.c.d>` derives from the IPv4 address.
-- **Possible next steps**: a Unix-socket gateway for live agent harnesses, rule rate limits/quotas, NAT, IPv6, pcap export, a full-screen TUI, and richer DNS (SRV/TXT, negative caching).
+- **Possible next steps**: rule rate limits/quotas, approval gates for mutating tools, MCP tool-bridge adapter, container/VM-backed tool sandbox, pcap export, NAT, IPv6, a full-screen TUI, richer DNS (SRV/TXT, negative caching), and multi-agent experiment dashboards.

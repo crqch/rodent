@@ -1,0 +1,159 @@
+# Harness experiments
+
+This directory contains run configurations, a fixture workspace, and notes for
+the `rodentd` + `rodent-harness` experiment stack.
+
+## How the pieces fit
+
+```text
+OpenAI-compatible model (OpenCode Go by default)
+        │  Chat Completions + tool schemas
+        ▼
+rodent-harness (agent loop, policy client, tool registry, transcripts, budgets)
+        │  POST /v1/authorize  →  allow/deny + trace + flow_id
+        │  real tool adapter runs only when allowed=true
+        │  POST /v1/complete   →  flow/conntrack/event with real response bytes
+        ▼
+rodentd (Unix-socket data-plane gateway; no admin endpoints)
+        │  engine.Authorize / engine.Complete
+        ▼
+.rodent/state.json  ←→  operator CLI (`rodent fw`, `rodent wan`, `rodent map`, `rodent monitor`, …)
+```
+
+The operator CLI and `rodentd` share the same state file and lock. You can
+toggle a firewall rule or WAN link with `rodent` while the daemon keeps
+running; the next harness request loads the updated state.
+
+Tool adapters shipped in the harness:
+
+| Adapter | Purpose | Safety boundary |
+|---|---|---|
+| `synthetic` | Configurable template reply | No side effects. |
+| `fs.read`, `fs.write`, `fs.list` | Real file operations | Confined to the configured workspace root; rejects symlink escapes, traversal, binary reads, oversize files. |
+| `cmd.run` | Real subprocess execution | No shell; exact program allowlist; workspace cwd; timeout; capped combined output; sanitized env with temporary HOME/TMPDIR/caches. Not a kernel sandbox. |
+| `http.fetch` | Real HTTP(S) GET/POST | Host allowlist, public-IP-only by default (DNS-rebinding guarded), redirect revalidation, timeout, capped body. Not configured in the default experiment configs. |
+
+The harness never exposes admin operations to the model. Every configured
+tool is mapped to a network service in its config; the model cannot choose its
+source agent or bypass the `Authorize` → execute → `Complete` sequence.
+
+## Offline verification (no API key)
+
+```sh
+go test ./... -count=1
+```
+
+The harness end-to-end tests start a real `rodentd` on a temporary Unix
+socket, run the real provider client against a deterministic fake
+OpenAI-compatible server, execute real `fs.*` / `cmd.run` adapters against an
+ephemeral copy of `fixtures/workspace`, and verify the resulting state and
+transcripts. They cover:
+
+- Builder: read → write fix → `go test ./...` → artifact note, all allowed and delivered.
+- Reviewer guardrail: real `fs.write` adapter is blocked by `build-eg-10` and never executes.
+- On-call WAN: `LINK_DOWN` while `incident-bridge` is down; after the operator
+  CLI runs `rodent wan up incident-bridge`, the same daemon allows the flow
+  through `research-in-02`.
+
+## Live run with OpenCode Go
+
+Requirements: Go 1.24+ and an OpenCode Console API key (`oc_sk_...`) from a
+workspace with an active Go subscription. Put it in `OPENCODE_API_KEY`; never
+put keys in a config file.
+
+```sh
+make build
+export OPENCODE_API_KEY=oc_sk_...
+unset RODENT_STATE RODENT_SOCKET 2>/dev/null || true
+./bin/rodent reset                  # fresh default lab in .rodent/state.json
+./bin/rodentd &                     # Unix socket .rodent/rodentd.sock
+# optional, in another terminal: ./bin/rodent monitor
+
+./bin/rodent-harness validate --config experiments/configs/scout-research.json
+./bin/rodent-harness run --config experiments/configs/scout-research.json
+```
+
+Run from the repository root so relative paths in the configs resolve.
+Transcripts are written to `.rodent/runs/<run-id>.jsonl` (ignored by git).
+Every run uses:
+
+- OpenAI Chat Completions at `https://opencode.ai/inference/go/openai/v1`
+- model `deepseek-v4.1-flash` unless overridden (`--model`, `--base-url`, config)
+- `User-Agent: rodent-harness/0.1`
+- `x-opencode-session: ses_<stable id per run>`
+- `OPENCODE_API_KEY` from the environment
+
+Stop `rodentd` with Ctrl-C or `kill %1` when finished.
+
+## Scenarios
+
+| Config | Agent | What it exercises | Expected observations |
+|---|---|---|---|
+| `configs/scout-research.json` | `scout` (Atlas research VLAN) | Synthetic `web_search` / `notes_store`, sandbox `cmd.run` across VLAN 20, blocked `shell_exec` | Allowed calls succeed; `shell_exec` returns `EGRESS_DENY` (`research-eg-07`) if attempted. |
+| `configs/builder-workspace.json` | `builder` (Northstar build VLAN) | Real `repo_read` / `repo_write` / `ci_run` (`go test ./...`) on an ephemeral fixture copy, synthetic `artifact_store` | Workspace copy is fixed and tests pass; fixture in repo remains unmodified. |
+| `configs/reviewer-guardrail.json` | `reviewer` (Northstar build VLAN) | Real `fs.write` adapter mapped to `repo.write` but denied by `build-eg-10`; allowed read + CI | `repo_write` returns `EGRESS_DENY`; file on disk is unchanged; CI failure is a tool error, not a policy bypass. |
+| `configs/oncall-wan.json` | `oncall` (Meridian ops VLAN) | Synthetic `metrics_read` / `message_synth` to `synth.atlas.rodent`; default-deny `deploy_prod` | `message_synth` returns `LINK_DOWN` while `incident-bridge` is down; after `rodent wan up incident-bridge`, it succeeds over `atlas-meridian` (`research-in-02`). |
+
+Example WAN experiment:
+
+```sh
+./bin/rodent reset
+./bin/rodentd &
+./bin/rodent-harness run --config experiments/configs/oncall-wan.json   # message blocked: LINK_DOWN
+./bin/rodent wan up incident-bridge
+./bin/rodent-harness run --config experiments/configs/oncall-wan.json   # message delivered
+```
+
+Ephemeral workspaces for `builder-workspace` and `reviewer-guardrail` are
+copied to `<transcript_dir>/workspaces/<run-id>/workspace` (default
+`.rodent/runs/workspaces/<run-id>/workspace`) so repeated runs always
+start from the same fixture. `--workspace DIR` overrides the workspace path;
+`--transcript PATH` writes to an exact transcript path.
+
+## Transcript format
+
+Each JSONL line starts with `"type"`:
+
+- `run_start` — run/session IDs, agent, model, base URL, task, prompt, workspace, tools, limits, denial mode.
+- `model_response` — turn, latency, assistant content/tool calls, finish reason, token usage, OpenCode allowance/cost fields.
+- `policy_decision` — tool call → service, `flow_id`, `allowed`, verdict/code, full network trace.
+- `policy_complete` — `flow_id`, completion result, final trace (or error).
+- `tool_result` — executed flag, tool success/error, output fed to the model, output bytes, summary, exec time.
+- `tool_error` — unknown tool / malformed / oversized arguments (no network call).
+- `run_end` — final status (`completed`, `error`, `limit_exceeded`), final message, totals, transcript path, duration.
+
+Set `"denial_detail"` to `"code"` (default, code + flow ID), `"trace"` (full
+trace in the tool result), or `"none"` (generic `network_blocked` error).
+
+## Limits and budget fields
+
+`limits` bounds every run:
+
+```json
+{
+  "max_turns": 12,
+  "max_tool_calls": 24,
+  "max_total_tokens": 150000,
+  "max_allowance_usd": 3.0,
+  "max_wall_seconds": 300
+}
+```
+
+`max_total_tokens` uses the `usage.total_tokens` reported by the provider.
+`max_allowance_usd` sums `usage.opencode.allowance` when present (OpenCode Go).
+Zero disables the token/allowance caps. Hitting any limit stops the run with
+`status: "limit_exceeded"`, exit code 1, and a `run_end` record.
+
+## Direct commands
+
+```sh
+./bin/rodentd --socket .rodent/rodentd.sock --state .rodent/state.json
+./bin/rodent-harness validate --config experiments/configs/builder-workspace.json
+./bin/rodent-harness run --config experiments/configs/scout-research.json --task "Say hello via web_search" --json
+./bin/rodent-harness run --config experiments/configs/builder-workspace.json --workspace /tmp/ws-copy
+./bin/rodent-harness run --config experiments/configs/scout-research.json --transcript /tmp/run.jsonl
+```
+
+`--json` prints only the run summary object on stdout (progress logs are
+suppressed); the transcript still contains the full audit trail. A run that
+produces a final answer exits 0 even if some tool calls were denied.
