@@ -1,0 +1,329 @@
+# agentnet.net — the default rodent lab.
+#
+# Three autonomous sites, four VLAN-backed LANs, seven agents, twelve tools.
+# Every chain ends in an implicit default deny; the rules below are the only
+# doors. Public addresses in examples/replies are synthetic.
+
+site atlas "Atlas Research" {
+  asn 64512
+  domain atlas.rodent
+  alias search = web.search
+  alias brief  = notes.store
+}
+
+site northstar "Northstar Build" {
+  asn 64513
+  domain northstar.rodent
+  alias repo    = repo.read
+  alias ci      = ci.run
+  alias release = artifact.store
+}
+
+site meridian "Meridian Ops" {
+  asn 64514
+  domain meridian.rodent
+  alias metrics = metrics.read
+  alias page    = pager.send
+}
+
+# ---------------------------------------------------------------------------
+# LANs: every LAN is a VLAN on its site's virtual switch and has its own
+# subnet, gateway subinterface, and firewall chains.
+# ---------------------------------------------------------------------------
+
+lan research "Research VLAN" {
+  site    atlas
+  vlan    10
+  cidr    10.10.10.0/24
+  gateway 10.10.10.1
+  note    "Web research and brief writing. No shell access."
+}
+
+lan sandbox "Sandbox VLAN" {
+  site    atlas
+  vlan    20
+  cidr    10.10.20.0/24
+  gateway 10.10.20.1
+  note    "Isolated execution VLAN on the same switch; only reachable through the edge router."
+}
+
+lan build "Build VLAN" {
+  site    northstar
+  vlan    30
+  cidr    10.20.30.0/24
+  gateway 10.20.30.1
+  note    "Northstar implementation and review."
+}
+
+lan ops "Release VLAN" {
+  site    meridian
+  vlan    40
+  cidr    10.30.40.0/24
+  gateway 10.30.40.1
+  note    "Production release and incident response."
+}
+
+# ---------------------------------------------------------------------------
+# Agents: autonomous hosts. Their inbox is TCP/7000 and their FQDN is
+# <id>.<site-domain>.
+# ---------------------------------------------------------------------------
+
+agent scout "Scout" {
+  lan  research
+  ip   10.10.10.21
+  role "Web researcher"
+}
+
+agent synth "Synthesizer" {
+  lan  research
+  ip   10.10.10.22
+  role "Brief writer"
+}
+
+agent tinkerer "Tinkerer" {
+  lan  sandbox
+  ip   10.10.20.21
+  role "Sandbox experimenter"
+}
+
+agent builder "Builder" {
+  lan  build
+  ip   10.20.30.21
+  role "Implementation agent"
+}
+
+agent reviewer "Reviewer" {
+  lan  build
+  ip   10.20.30.22
+  role "Code reviewer"
+}
+
+agent deployer "Deployer" {
+  lan  ops
+  ip   10.30.40.21
+  role "Release agent"
+}
+
+agent oncall "On-call" {
+  lan  ops
+  ip   10.30.40.22
+  role "Incident responder"
+}
+
+# ---------------------------------------------------------------------------
+# Tools: network services exposed on <id>.<site-domain>.
+# Reply templates may use {payload}, {src}, {dst}, {bytes}, {seq}, and {port}.
+# ---------------------------------------------------------------------------
+
+tool web.search "Web Search" {
+  lan   research
+  ip    10.10.10.101
+  port  443
+  risk  low
+  desc  "Search the synthetic public index."
+  reply "5 synthetic results for \"{payload}\" (top hit: docs-{seq}.example)."
+}
+
+tool notes.store "Team Notes" {
+  lan   research
+  ip    10.10.10.102
+  port  8080
+  risk  medium
+  desc  "Append entries to the shared research notes."
+  reply "Note appended for {src} ({bytes} B): \"{payload}\""
+}
+
+tool shell.exec "VLAN Shell" {
+  lan   research
+  ip    10.10.10.103
+  port  22
+  risk  high
+  desc  "Shell inside the research VLAN. Kept closed on purpose."
+  reply "Ran \"{payload}\" in a disposable shell (synthetic)."
+}
+
+tool sandbox.run "Sandbox Runner" {
+  lan   sandbox
+  ip    10.10.20.101
+  port  8080
+  risk  medium
+  desc  "Run code in a disposable, network-less sandbox."
+  reply "Sandbox job #{seq} finished: exit 0, 12 lines of output."
+}
+
+tool pkg.fetch "Package Fetch" {
+  lan   sandbox
+  ip    10.10.20.102
+  port  443
+  risk  low
+  desc  "Fetch packages into the sandbox from an internal mirror."
+  reply "Fetched 3 synthetic packages from the internal mirror."
+}
+
+tool repo.read "Repo Read" {
+  lan   build
+  ip    10.20.30.111
+  port  8443
+  risk  low
+  desc  "Read repository files and history."
+  reply "Read 3 files on main; working tree is clean."
+}
+
+tool repo.write "Repo Write" {
+  lan   build
+  ip    10.20.30.112
+  port  8443
+  risk  high
+  desc  "Stage patches and commit to the repository."
+  reply "Patch staged on branch agent/{src}; 1 file changed."
+}
+
+tool ci.run "CI Runner" {
+  lan   build
+  ip    10.20.30.113
+  port  8080
+  risk  medium
+  desc  "Run the synthetic CI pipeline."
+  reply "Pipeline #{seq}: 14/14 checks green."
+}
+
+tool artifact.store "Artifact Store" {
+  lan   build
+  ip    10.20.30.114
+  port  9000
+  risk  medium
+  desc  "Store release artifacts for the release corridor."
+  reply "Stored artifact build-{seq}.tar.zst (manifest {bytes} B)."
+}
+
+tool deploy.prod "Production Deploy" {
+  lan   ops
+  ip    10.30.40.121
+  port  443
+  risk  high
+  desc  "Start a canary release in synthetic production."
+  reply "Release #{seq} canary started at 5% (synthetic production)."
+}
+
+tool metrics.read "Metrics Read" {
+  lan   ops
+  ip    10.30.40.122
+  port  9090
+  risk  low
+  desc  "Query synthetic production telemetry."
+  reply "p95 212 ms · error rate 0.18% · saturation 41% (synthetic)."
+}
+
+tool pager.send "Page On-call" {
+  lan   ops
+  ip    10.30.40.123
+  port  8080
+  risk  medium
+  desc  "Send a page to the primary on-call."
+  reply "Page #{seq} delivered to primary on-call (synthetic)."
+}
+
+# ---------------------------------------------------------------------------
+# Firewall policy.
+#
+# Rule syntax:  <allow|deny> <from> -> <to> [proto[/port]] ["note"]
+# Selectors:    any | agent:<id> | tool:<id> | lan:<id> | site:<id> | <ip>[/<prefix>]
+#
+# Every flow is checked against the source VLAN's egress chain. Flows that
+# cross a VLAN or site boundary are additionally checked against the
+# destination VLAN's ingress chain. First match wins; otherwise deny.
+# Intra-VLAN flows never hit the destination ingress chain.
+# ---------------------------------------------------------------------------
+
+firewall research {
+  egress {
+    allow agent:scout -> tool:web.search tcp/443 "Scout may search the web"
+    allow agent:scout -> tool:notes.store tcp/8080 "Scout appends findings"
+    allow agent:synth -> tool:notes.store tcp/8080 "Synth drafts the brief"
+    allow agent:synth -> tool:artifact.store tcp/9000 "Synth may publish briefs to Northstar artifacts"
+    allow agent:scout -> tool:sandbox.run tcp/8080 "Scout runs untrusted code only in the sandbox VLAN"
+    allow agent:scout -> agent:reviewer tcp/7000 "Scout sends findings to Northstar Reviewer over WAN"
+    deny  agent:scout -> tool:shell.exec tcp/22 "Research never runs a shell in its own VLAN"
+  }
+  ingress {
+    allow agent:reviewer -> agent:synth tcp/7000 "Reviewer requests a brief from Atlas over WAN"
+    allow agent:oncall -> agent:synth tcp/7000 "On-call pulls the latest brief over WAN"
+  }
+}
+
+firewall sandbox {
+  egress {
+    allow agent:tinkerer -> tool:sandbox.run tcp/8080 "Tinkerer runs experiments"
+    allow agent:tinkerer -> tool:pkg.fetch tcp/443 "Tinkerer fetches packages"
+    deny  agent:tinkerer -> agent:scout tcp/7000 "Sandbox agents do not message research"
+  }
+  ingress {
+    allow agent:scout -> tool:sandbox.run tcp/8080 "Scout may run untrusted code only inside sandbox"
+  }
+}
+
+firewall build {
+  egress {
+    allow agent:builder -> tool:repo.read tcp/8443 "Builder reads the repository"
+    allow agent:builder -> tool:repo.write tcp/8443 "Builder stages patches"
+    allow agent:builder -> tool:ci.run tcp/8080 "Builder runs CI"
+    allow agent:builder -> tool:artifact.store tcp/9000 "Builder stores artifacts"
+    allow agent:builder -> agent:reviewer tcp/7000 "Builder hands changes to Reviewer"
+    allow agent:builder -> agent:deployer tcp/7000 "Builder requests a release from Meridian Ops"
+    allow agent:reviewer -> tool:repo.read tcp/8443 "Reviewer reads the repository"
+    allow agent:reviewer -> tool:ci.run tcp/8080 "Reviewer runs CI"
+    allow agent:reviewer -> agent:synth tcp/7000 "Reviewer requests a research brief from Atlas"
+    deny  agent:reviewer -> tool:repo.write tcp/8443 "Reviewers inspect, they never merge"
+  }
+  ingress {
+    allow agent:scout -> agent:reviewer tcp/7000 "Accept findings from Atlas Scout"
+    allow agent:deployer -> tool:artifact.store tcp/9000 "Meridian Deployer pulls release artifacts"
+  }
+}
+
+firewall ops {
+  egress {
+    allow agent:deployer -> tool:deploy.prod tcp/443 "Deployer ships to synthetic production"
+    allow agent:deployer -> tool:metrics.read tcp/9090 "Deployer watches rollouts"
+    allow agent:deployer -> tool:artifact.store tcp/9000 "Deployer pulls artifacts from Northstar"
+    allow agent:oncall -> tool:metrics.read tcp/9090 "On-call reads metrics"
+    allow agent:oncall -> tool:pager.send tcp/8080 "On-call pages the primary"
+    allow agent:oncall -> agent:synth tcp/7000 "On-call pulls the latest research brief"
+    deny  agent:oncall -> tool:deploy.prod tcp/443 "Responders observe and page; they do not ship"
+  }
+  ingress {
+    allow agent:builder -> agent:deployer tcp/7000 "Accept release requests from Northstar Builder"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# WAN peerings: bilateral overlay links between edge routers. A site pair can
+# have at most one link. Down links withdraw the peer's routes and purge flows.
+# ---------------------------------------------------------------------------
+
+wan atlas-northstar "research-to-build" {
+  a       atlas
+  b       northstar
+  overlay 100.64.0.0/30
+  status  up
+  cost    10
+  note    "Atlas research and Northstar build exchange findings and artifacts."
+}
+
+wan northstar-meridian "release-corridor" {
+  a       northstar
+  b       meridian
+  overlay 100.64.0.4/30
+  status  up
+  cost    10
+  note    "Northstar and Meridian run the release pipeline across this link."
+}
+
+wan atlas-meridian "incident-bridge" {
+  a       atlas
+  b       meridian
+  overlay 100.64.0.8/30
+  status  down
+  cost    20
+  note    "Standby incident link. Bring it up with: rodent wan up incident-bridge"
+}
