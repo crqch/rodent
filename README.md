@@ -2,7 +2,7 @@
 
 # rodent
 
-> **Status: `v0.1.0-beta.1` — first public beta.** Experimental research software; network models, configs, state files, and APIs may change before 0.2.0. It is not a kernel sandbox. See [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and the [beta release notes](docs/releases/v0.1.0-beta.1.md).
+> **Status: `v0.1.0-beta.2` — beta release.** Experimental research software; network models, configs, state files, and APIs may change before 0.2.0. It is not a kernel sandbox. See [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and the [beta release notes](docs/releases/v0.1.0-beta.2.md).
 
 **A userspace network emulator for agent workflows.** Agents are hosts on VLANs, tools are services, and every request is a packet that has to earn its way through egress filters, 802.1Q switch ports, edge routers, WAN peerings, and destination ingress filters. Default deny.
 
@@ -415,7 +415,7 @@ The operator CLI (`rodent fw`, `rodent wan`, `rodent monitor`, …) and `rodentd
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /v1/health` | Liveness (`{"status":"ok","version":"0.1.0-beta.1"}`). |
+| `GET /v1/health` | Liveness (`{"status":"ok","version":"0.1.0-beta.2"}`). |
 | `POST /v1/authorize` | `{agent, target, payload, protocol?, port?, ttl?, max_payload?}` → `{allowed, flow_id, verdict, code, trace}`. Blocked decisions return HTTP 200 with `allowed:false` and a final trace. |
 | `POST /v1/complete` | `{flow_id, response, bytes_resp, summary?, synthetic?}` → final trace. Missing/expired flow ids return `404 pending_not_found`. |
 
@@ -534,11 +534,11 @@ Ready-made scenarios and the offline end-to-end test flow are in [`experiments/R
 
 ## Beta release, community, and next steps
 
-- **Release artifacts**: tag-driven archives (`rodent` + `rodentd` + `rodent-harness` + experiments + docs) for Linux/macOS amd64/arm64 and a `SHA256SUMS` file. Build them locally with `make dist` (or `./scripts/build-release.sh 0.1.0-beta.1 dist`); version strings are injected from the release tag via ldflags. Build the Rust terminal client from source with `make rust-build` or Cargo (`rust/Cargo.lock` pins dependencies). Windows is not supported in this beta (Unix sockets/flock); use Linux, macOS, WSL, or the container.
+- **Release artifacts**: tag-driven archives (`rodent` + `rodentd` + `rodent-harness` + `rodent-agent` + experiments + docs) for Linux/macOS amd64/arm64 and a `SHA256SUMS` file. The release workflow builds the Go binaries for all four targets and builds `rodent-agent` natively per platform (Linux arm64 cross-compiled with the GNU cross toolchain; macOS amd64 cross-compiled on the arm64 runner). For local Go-only archives use `make dist` (or `./scripts/build-release.sh 0.1.0-beta.2 dist`); build the Rust terminal client locally with `make rust-build` or Cargo (`rust/Cargo.lock` pins dependencies). Windows is not supported in this beta (Unix sockets/flock); use Linux, macOS, WSL, or the container.
 - **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; the image includes the Go reference binaries, the Rust `rodent-agent`, and the demo lab. `.devcontainer/devcontainer.json` opens the repo with Go and Rust features and runs `make build && make rust-build`.
 - **Security and beta caveats**: [SECURITY.md](SECURITY.md) covers the threat model, private vulnerability reporting, adapter boundaries, and the fact that this is not a sandbox. The workspace adapters and `cmd.run` run as your OS user.
 - **Contributing and community**: [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), GitHub issue templates, and GitHub Discussions. Report bugs via issues; report exploitable security issues privately; use Discussions for experiments, UI ideas, and questions.
-- **Terminal client (`rodent-agent`)**: terminal-native Rust TUI added after `v0.1.0-beta.1` on `master`; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). It replaces the earlier unreleased browser workbench with a live-model-only full-screen client that launches **without a config file**, resumes saved session history, and includes a built-in Builder coding profile (plus optional strict `--config` profiles for compatibility), direct `rodentd` authorize/complete, streaming Chat Completions, the same tool adapters and security guardrails, per-run JSONL transcripts, and a ratatui tool-detail/trace inspector. Full key bindings, CLI flags, config rules, and verification steps are in that guide.
+- **Terminal client (`rodent-agent`)**: terminal-native Rust TUI introduced in `v0.1.0-beta.2`; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). It replaces the earlier unreleased browser workbench with a live-model-only full-screen client that launches **without a config file**, resumes saved session history, and includes a built-in Builder coding profile (plus optional strict `--config` profiles for compatibility), direct `rodentd` authorize/complete, streaming Chat Completions, the same tool adapters and security guardrails, per-run JSONL transcripts, and a ratatui tool-detail/trace inspector. Full key bindings, CLI flags, config rules, and verification steps are in that guide.
 - **No MCP bridge or generic any-harness adapter yet.** `rodentd` is a data-plane policy API, not a model endpoint; existing coding-agent harnesses cannot simply point at it. Custom harnesses in other languages can implement `/v1/authorize` + `/v1/complete` over the Unix socket.
 - **Known limits**: synthetic/scripted demo is not a real model; TCP after the validated SYN is modeled logically; no NAT, IPv6 forwarding, IP fragmentation, DNS negative caching, multi-hop WAN transit, or tamper-evident state. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 

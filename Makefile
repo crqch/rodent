@@ -1,7 +1,7 @@
 GO ?= go
 CARGO ?= cargo
 BIN_DIR ?= bin
-VERSION ?= 0.1.0-beta.1
+VERSION ?= 0.1.0-beta.2
 
 CLI_LDFLAGS := -s -w -X github.com/crqch/rodent/internal/cli.Version=$(VERSION)
 DAEMON_LDFLAGS := -s -w -X github.com/crqch/rodent/internal/daemon.Version=$(VERSION)

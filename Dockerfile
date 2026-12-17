@@ -21,7 +21,7 @@ FROM golang:1.24-bookworm AS build
 WORKDIR /src
 COPY . .
 
-ARG VERSION=0.1.0-beta.1
+ARG VERSION=0.1.0-beta.2
 
 RUN CGO_ENABLED=0 go build -trimpath \
       -ldflags "-s -w -X github.com/crqch/rodent/internal/cli.Version=${VERSION}" \

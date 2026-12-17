@@ -9,13 +9,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -23,7 +21,18 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Check formatting
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Add Linux arm64 Rust target
+        run: |
+          rustup target add aarch64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Check Go formatting
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
@@ -32,17 +41,102 @@ jobs:
             exit 1
           fi
 
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test ./... -count=1
-
-      - name: Build release archives
+      - name: Check Go vet and tests
         run: |
+          go vet ./...
+          go test ./... -count=1
+
+      - name: Check Rust formatting, clippy and tests
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build Linux archives (amd64 + arm64)
+        run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          ./scripts/build-release.sh "$version" dist
-          cat dist/SHA256SUMS
+          mkdir -p dist-bin dist
+          cargo build --manifest-path rust/Cargo.toml --release --locked -p rodent-agent
+          cp rust/target/release/rodent-agent dist-bin/rodent-agent-x86_64
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          cargo build --manifest-path rust/Cargo.toml --release --locked --target aarch64-unknown-linux-gnu -p rodent-agent
+          cp rust/target/aarch64-unknown-linux-gnu/release/rodent-agent dist-bin/rodent-agent-arm64
+          ./scripts/build-release-target.sh "$version" linux amd64 dist-bin/rodent-agent-x86_64 dist
+          ./scripts/build-release-target.sh "$version" linux arm64 dist-bin/rodent-agent-arm64 dist
+
+      - name: Upload Linux archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: dist/rodent_*_linux_*.tar.gz
+
+  darwin:
+    runs-on: macos-14
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS amd64 Rust target
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Build Darwin archives (amd64 + arm64)
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist-bin dist
+          cargo build --manifest-path rust/Cargo.toml --release --locked -p rodent-agent
+          cp rust/target/release/rodent-agent dist-bin/rodent-agent-arm64
+          cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-apple-darwin -p rodent-agent
+          cp rust/target/x86_64-apple-darwin/release/rodent-agent dist-bin/rodent-agent-x86_64
+          ./scripts/build-release-target.sh "$version" darwin amd64 dist-bin/rodent-agent-x86_64 dist
+          ./scripts/build-release-target.sh "$version" darwin arm64 dist-bin/rodent-agent-arm64 dist
+
+      - name: Upload Darwin archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-dist
+          path: dist/rodent_*_darwin_*.tar.gz
+
+  publish:
+    needs: [linux, darwin]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download Linux archives
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-dist
+          path: dist
+
+      - name: Download Darwin archives
+        uses: actions/download-artifact@v4
+        with:
+          name: darwin-dist
+          path: dist
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum rodent_*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Publish GitHub release
         env:

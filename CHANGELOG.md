@@ -9,6 +9,8 @@ before `0.2.0`.
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-17
+
 ### Added
 
 - **Terminal-native agent client (`rodent-agent`)**: a Rust full-screen TUI

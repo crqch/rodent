@@ -134,8 +134,9 @@ Add regression tests for every bug fix, especially in `internal/engine`,
 1. Update version defaults and `CHANGELOG.md` / `docs/releases/<tag>.md`.
 2. Ensure CI on `master` is green (`gofmt`, vet, full tests, build/smoke).
 3. Tag `v<version>` (beta tags include `-beta.N`) and push the tag. The
-   `Release` workflow tests, cross-builds Linux/macOS amd64/arm64 archives,
-   writes `SHA256SUMS`, and publishes a GitHub prerelease for hyphenated tags.
+   `Release` workflow tests, builds Linux/macOS amd64/arm64 archives (including
+   a native `rodent-agent` binary per platform), writes `SHA256SUMS`, and
+   publishes a GitHub prerelease for hyphenated tags.
 4. Verify the downloaded archive and checksum, then announce in Discussions.
 
 ## Questions and ideas

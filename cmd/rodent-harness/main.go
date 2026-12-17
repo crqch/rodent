@@ -23,7 +23,7 @@ import (
 )
 
 // version is the harness version; release builds override it with -ldflags.
-var version = "0.1.0-beta.1"
+var version = "0.1.0-beta.2"
 
 func main() {
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))

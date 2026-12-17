@@ -134,7 +134,7 @@ prefilled in the composer and is not automatically sent.
 ## TUI guide
 
 ```text
- rodent-agent · builder · deepseek-v4.1-flash · rodentd ok 0.1.0-beta.1 · ready
+ rodent-agent · builder · deepseek-v4.1-flash · rodentd ok 0.1.0-beta.2 · ready
  › read hello.txt
 
  The file says hello world.
@@ -456,6 +456,7 @@ CLI.
   are only in the Go reference CLI.
 - `fs.*` and `cmd.run` execute as your OS user and are guardrails, not a kernel
   sandbox. Use a container/VM for untrusted code.
-- Release archives built by `scripts/build-release.sh` currently package the Go
-  binaries and lab; the Docker image includes `rodent-agent`, and source builds
-  use `make rust-build` or Cargo.
+- Tagged GitHub release archives include `rodent-agent` for Linux/macOS
+  amd64/arm64 alongside the Go binaries and lab; the Docker image includes it
+  too. Local `make dist` / `scripts/build-release.sh` builds Go-only archives;
+  use `make rust-build` or Cargo for a local Rust binary.

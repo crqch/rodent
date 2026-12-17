@@ -24,7 +24,7 @@ import (
 )
 
 // Version is the rodentd release version; release builds override it with -ldflags.
-var Version = "0.1.0-beta.1"
+var Version = "0.1.0-beta.2"
 
 const (
 	socketDialTimeout = 300 * time.Millisecond

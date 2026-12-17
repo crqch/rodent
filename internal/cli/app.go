@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the operator CLI version; release builds override it with -ldflags.
-var Version = "0.1.0-beta.1"
+var Version = "0.1.0-beta.2"
 
 // App carries process-wide options into command handlers.
 type App struct {

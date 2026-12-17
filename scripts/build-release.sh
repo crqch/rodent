@@ -2,7 +2,7 @@
 # Build rodent release archives for supported platforms and write SHA256SUMS.
 #
 # Usage: scripts/build-release.sh <version> [output-dir]
-# Example: scripts/build-release.sh 0.1.0-beta.1 dist
+# Example: scripts/build-release.sh 0.1.0-beta.2 dist
 #
 # Supported targets are Linux and macOS on amd64/arm64. Windows is not
 # supported because rodent uses Unix sockets and flock.
@@ -24,7 +24,7 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 case "$VERSION" in
-  v*) echo "build-release: pass the version without a leading 'v' (e.g. 0.1.0-beta.1)" >&2; exit 2 ;;
+  v*) echo "build-release: pass the version without a leading 'v' (e.g. 0.1.0-beta.2)" >&2; exit 2 ;;
   *[!0-9A-Za-z.+-]*) echo "build-release: invalid version '$VERSION'" >&2; exit 2 ;;
 esac
 

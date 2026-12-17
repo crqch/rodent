@@ -13,7 +13,7 @@ body:
     attributes:
       label: Version
       description: Output of `rodent version`, `rodentd --version`, `rodent-harness version`, or `rodent-agent --version`, plus OS/architecture.
-      placeholder: "0.1.0-beta.1, Linux arm64"
+      placeholder: "0.1.0-beta.2, Linux arm64"
     validations:
       required: true
   - type: dropdown
