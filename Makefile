@@ -1,10 +1,12 @@
 GO ?= go
-BIN ?= bin/rodent
+BIN_DIR ?= bin
 
 .PHONY: build test vet fmt check install clean
 
 build:
-	$(GO) build -o $(BIN) ./cmd/rodent
+	$(GO) build -o $(BIN_DIR)/rodent ./cmd/rodent
+	$(GO) build -o $(BIN_DIR)/rodentd ./cmd/rodentd
+	$(GO) build -o $(BIN_DIR)/rodent-harness ./cmd/rodent-harness
 
 test:
 	$(GO) test ./...
@@ -18,7 +20,7 @@ fmt:
 check: vet test
 
 install:
-	$(GO) install ./cmd/rodent
+	$(GO) install ./cmd/rodent ./cmd/rodentd ./cmd/rodent-harness
 
 clean:
-	rm -rf bin
+	rm -rf $(BIN_DIR)

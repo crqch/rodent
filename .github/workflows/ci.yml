@@ -37,9 +37,15 @@ jobs:
         run: go test ./... -count=1
 
       - name: Build
-        run: go build -o bin/rodent ./cmd/rodent
+        run: |
+          go build -o bin/rodent ./cmd/rodent
+          go build -o bin/rodentd ./cmd/rodentd
+          go build -o bin/rodent-harness ./cmd/rodent-harness
 
       - name: Smoke test
         run: |
           ./bin/rodent --state "$RUNNER_TEMP/rodent-ci-state.json" trace scout web.search --data "ci"
           ./bin/rodent --state "$RUNNER_TEMP/rodent-ci-state.json" reach --agent scout
+          ./bin/rodentd --version
+          ./bin/rodent-harness version
+          ./bin/rodent-harness validate --config experiments/configs/scout-research.json
