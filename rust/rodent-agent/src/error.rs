@@ -15,6 +15,8 @@ pub enum AgentError {
     #[error("{0}")]
     Transcript(String),
     #[error("{0}")]
+    Session(String),
+    #[error("{0}")]
     Budget(String),
     #[error("run canceled")]
     Canceled,
@@ -43,6 +45,10 @@ impl AgentError {
 
     pub fn transcript(message: impl Into<String>) -> Self {
         Self::Transcript(message.into())
+    }
+
+    pub fn session(message: impl Into<String>) -> Self {
+        Self::Session(message.into())
     }
 
     pub fn budget(message: impl Into<String>) -> Self {

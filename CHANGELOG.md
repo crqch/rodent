@@ -12,14 +12,24 @@ before `0.2.0`.
 ### Added
 
 - **Terminal-native agent client (`rodent-agent`)**: a Rust full-screen TUI
-  (`ratatui` + `crossterm`) that is the live harness client. It streams
-  OpenAI-compatible Chat Completions responses, renders conversation turns and
-  tool calls live, shows policy decisions/trace layers and a tool detail panel
-  (arguments, matched rules, trace steps/evaluations, completion, output,
-  errors), and supports prompt history, multiline editing, paste sanitization,
-  transcript scrolling, slash commands (`/help`, `/new`, `/model`, `/tools`,
-  `/status`, `/transcript`, `/quit`), cancellation, and an offline-`rodentd`
+  (`ratatui` + `crossterm`) that is the live harness client. It launches with
+  **no config file required**, using a built-in Builder coding profile in the
+  current directory (`repo_read`, `repo_write`, `repo_list`, allowlisted
+  `ci_run`, `artifact_store` mapped to default-lab policy services), while
+  preserving optional strict `--config` profiles for specialized harness
+  agents. It streams OpenAI-compatible Chat Completions responses, renders
+  conversation turns and tool calls live, shows policy decisions/trace layers
+  and a tool detail panel (arguments, matched rules, trace steps/evaluations,
+  completion, output, errors), and supports multiline editing, paste
+  sanitization, transcript scrolling, cancellation, and an offline-`rodentd`
   header/warning. Live-model only: no demo provider, gallery, or browser UI.
+- **Persistent session history**: sessions are saved as 0600 JSON files under
+  `<transcript_dir>/sessions/` with model messages, run summaries/transcript
+  paths, and prompt history. Launching resumes the latest matching session and
+  rebuilds the transcript view (including tool/policy traces) from saved JSONL
+  runs; `/sessions`, `/resume <n|id>`, `/new`, and `--new` manage history.
+  `rodent-agent` is now configless by default instead of requiring a harness
+  JSON file.
 - **Direct policy/client loop in Rust**: strict harness config parsing/defaults
   and validation, same API-key resolution order and 0600 checks (redacted key
   type), Unix-socket `rodentd` client (`/v1/health`, `/v1/authorize`,

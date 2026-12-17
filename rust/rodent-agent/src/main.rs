@@ -15,15 +15,21 @@ use rodent_agent::ui::{self, App, UiOptions};
 
 /// Terminal-native agent client for the rodent network policy harness.
 ///
-/// Every model tool call is authorized by rodentd before a tool adapter can
-/// execute. The interactive TUI keeps the conversation in memory, streams model
-/// output, and writes one JSONL transcript per run under transcript_dir.
+/// Launches directly into an interactive session using a built-in default
+/// agent; no config file is required. Pass --config FILE for a strict harness
+/// profile instead. Every model tool call is authorized by rodentd before a
+/// tool adapter can execute, model output streams into the TUI, and each run
+/// writes a JSONL transcript while session history is saved for resume.
 #[derive(Debug, Parser)]
 #[command(name = "rodent-agent", version, about, long_about = None)]
 struct Cli {
-    /// Strict harness config file (JSON)
+    /// Optional strict harness config file (JSON); omit for the built-in agent
     #[arg(long, value_name = "FILE")]
-    config: PathBuf,
+    config: Option<PathBuf>,
+
+    /// Start a fresh session instead of resuming the latest one
+    #[arg(long = "new")]
+    new_session: bool,
 
     /// Initial prompt text (overrides config.task)
     #[arg(long, value_name = "TEXT", conflicts_with = "task_file")]
@@ -105,7 +111,10 @@ fn resolve_task(cli: &Cli, cfg: &Config) -> Result<String, AgentError> {
 }
 
 async fn run(cli: Cli) -> Result<(), AgentError> {
-    let mut cfg = Config::load(&cli.config)?;
+    let mut cfg = match &cli.config {
+        Some(path) => Config::load(path)?,
+        None => Config::builtin()?,
+    };
     apply_overrides(&mut cfg, &cli)?;
     let task = resolve_task(&cli, &cfg)?;
 
@@ -119,7 +128,29 @@ async fn run(cli: Cli) -> Result<(), AgentError> {
         &cfg.user_agent,
     )?;
     let provider: Arc<dyn Provider> = Arc::new(client);
-    let agent = Agent::new(cfg, provider)?;
+    let mut agent = Agent::new(cfg, provider)?;
+    let mut resume_warning = None;
+    if !cli.new_session
+        && let Some(session) = agent.latest_session()
+    {
+        match agent.load_session(&session) {
+            Ok(()) => {
+                // Explicit CLI overrides win over the model stored in a session.
+                if let Some(model) = &cli.model {
+                    agent.config.model.model = model.trim().to_string();
+                }
+                if let Some(base_url) = &cli.base_url {
+                    agent.config.model.base_url = base_url.trim().trim_end_matches('/').to_string();
+                }
+            }
+            Err(err) => {
+                resume_warning = Some(format!(
+                    "Could not resume session {}: {err}. Started a fresh session.",
+                    session.session_id
+                ));
+            }
+        }
+    }
 
     let health = agent.policy_client().health().await;
     let (daemon_label, offline) = match health {
@@ -149,6 +180,9 @@ async fn run(cli: Cli) -> Result<(), AgentError> {
             format!("rodentd unavailable: {msg}. Tool calls will fail until it is running."),
             true,
         );
+    }
+    if let Some(msg) = resume_warning {
+        app.push_notice(msg, true);
     }
     ui::run_tui(app).await
 }

@@ -72,7 +72,7 @@ API keys, or generated binaries.
 | `cmd/rodent-harness`, `internal/harness` | Go reference agent loop, config, transcripts, budgets, scripted demo/key handling, workspace copies |
 | `internal/harness/provider` | Go OpenAI-compatible Chat Completions client + scripted demo provider |
 | `internal/harness/toolkit` | Go reference adapters: synthetic, `fs.*`, `cmd.run`, `http.fetch` |
-| `rust/rodent-agent` | Rust terminal client (`rodent-agent`): ratatui TUI, direct policy client, strict config, streaming provider, adapters, transcripts |
+| `rust/rodent-agent` | Rust terminal client (`rodent-agent`): ratatui TUI, configless built-in profile, saved sessions/history, optional strict config, direct policy client, streaming provider, adapters, transcripts |
 | `internal/engine` | State, DNS, RIB, firewall, packet walk, `Authorize`/`Complete` |
 | `internal/manifest`, `internal/model`, `internal/netstack` | Manifest compiler, topology validation, packet codecs/checksums |
 | `experiments/` | Scenario configs, demo turns, fixture workspace, guided notes |

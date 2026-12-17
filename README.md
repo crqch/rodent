@@ -75,19 +75,21 @@ Every experiment config includes scripted `demo_turns`. `--demo` replays those t
 
 ```sh
 make rust-build          # cargo build --release -p rodent-agent; installs bin/rodent-agent
-# or: cargo run --manifest-path rust/Cargo.toml -p rodent-agent -- --config experiments/configs/scout-research.json
+# or: cargo run --manifest-path rust/Cargo.toml -p rodent-agent
 
 ./bin/rodent reset
 ./bin/rodentd &          # Unix socket .rodent/rodentd.sock
-./bin/rodent-agent --config experiments/configs/scout-research.json
+./bin/rodent-agent       # configless: launches directly into a session
 ```
 
-The config's `task` (or `--task`/`--task-file`) is prefilled in the prompt box; press **Enter** to run it, edit it first, or type your own prompt. `/help` shows keys and commands. Highlights:
+No config file is needed. `rodent-agent` launches with a built-in **Builder** profile (the default lab's coding agent) working in the current directory, with `repo_read`, `repo_write`, `repo_list`, `ci_run` (allowlisted commands such as `go test ./...` and common shell/file tools), and `artifact_store` mapped to their default-lab policy services. Session history is saved under `.rodent/runs/sessions/` and the most recent session for the current agent/workspace is resumed automatically on launch; `/new` starts fresh, `/sessions` lists saved sessions, and `/resume <number|id>` switches sessions. Pass optional `--config <strict harness config>` for a specialized profile (for example `experiments/configs/scout-research.json` or `oncall-wan.json`), or `--new` to force a fresh session.
+
+Type a prompt and press **Enter**; `/help` shows keys and commands. Highlights:
 
 - Streaming assistant turns with latency/token/allowance metadata; tool calls show `ALLOW`/`DENY [CODE]`/`INPUT REJECTED` status, verdict/code/flow/rule, trace layers, and adapter execution status/output preview.
 - **Tab** / **Shift+Tab** cycles tool calls and opens the tool detail panel with pretty-printed arguments, policy trace and rule evaluations, completion status, bytes/timing, errors, and capped output. **Esc** cancels an active run (or closes the panel when idle).
-- `/new` starts a fresh session (new session ID and ephemeral workspace copy); `/model`, `/tools`, `/status`, `/transcript`, `/quit`, and prompt history/editing are built in. **Ctrl+C** cancels an active run or quits when idle.
-- Live key resolution matches the harness: `--api-key-file`/`model.api_key_file` (mode 0600, no env fallback), then `$<api_key_env>` (default `$OPENCODE_API_KEY`), then `~/.config/rodent/opencode.key` (mode 0600). Strict config parsing rejects unknown fields and `provider: "demo"`; `demo_turns` is accepted/validated for compatibility but never replayed.
+- Persistent session history and prompt history; `/new`, `/sessions`, `/resume`, `/model`, `/tools`, `/status`, `/transcript`, `/quit`, and prompt editing/navigation are built in. **Ctrl+C** cancels an active run or quits when idle.
+- Live key resolution matches the harness: `--api-key-file`/`model.api_key_file` (mode 0600, no env fallback), then `$<api_key_env>` (default `$OPENCODE_API_KEY`), then `~/.config/rodent/opencode.key` (mode 0600). Optional strict config parsing rejects unknown fields and `provider: "demo"`; `demo_turns` is accepted/validated for compatibility but never replayed.
 - Workspace adapters (`fs.*`, `cmd.run`) keep the same confinement, allowlists, sanitized environment, timeouts, process-group cleanup, and caps; `http.fetch` keeps host allowlists, public-IP-only SSRF/DNS-rebinding guards, redirect revalidation, and output caps. `cmd.run`/`fs.*` still run as your OS user, not in a kernel sandbox.
 - If `rodentd` is offline at launch, the header shows `offline` with a warning notice; tool calls fail closed until the daemon is running.
 
@@ -102,7 +104,7 @@ docker run --rm -it rodent:beta
 #   ./rodent reset
 #   ./rodentd &
 #   ./rodent-harness run --demo --config experiments/configs/scout-research.json
-#   ./rodent-agent --config experiments/configs/scout-research.json   # live key required
+#   ./rodent-agent   # live key required; optional --config experiments/configs/scout-research.json
 ```
 
 A Dev Container config lives in `.devcontainer/`.
@@ -536,7 +538,7 @@ Ready-made scenarios and the offline end-to-end test flow are in [`experiments/R
 - **Container / Dev Container**: `docker build -t rodent:beta .` and `docker run --rm -it rodent:beta`; the image includes the Go reference binaries, the Rust `rodent-agent`, and the demo lab. `.devcontainer/devcontainer.json` opens the repo with Go and Rust features and runs `make build && make rust-build`.
 - **Security and beta caveats**: [SECURITY.md](SECURITY.md) covers the threat model, private vulnerability reporting, adapter boundaries, and the fact that this is not a sandbox. The workspace adapters and `cmd.run` run as your OS user.
 - **Contributing and community**: [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), GitHub issue templates, and GitHub Discussions. Report bugs via issues; report exploitable security issues privately; use Discussions for experiments, UI ideas, and questions.
-- **Terminal client (`rodent-agent`)**: terminal-native Rust TUI added after `v0.1.0-beta.1` on `master`; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). It replaces the earlier unreleased browser workbench with a live-model-only full-screen client: strict harness configs, direct `rodentd` authorize/complete, streaming Chat Completions, the same tool adapters and security guardrails, session conversations, per-run JSONL transcripts, and a ratatui tool-detail/trace inspector. Full key bindings, CLI flags, config rules, and verification steps are in that guide.
+- **Terminal client (`rodent-agent`)**: terminal-native Rust TUI added after `v0.1.0-beta.1` on `master`; see [docs/RUST_AGENT.md](docs/RUST_AGENT.md). It replaces the earlier unreleased browser workbench with a live-model-only full-screen client that launches **without a config file**, resumes saved session history, and includes a built-in Builder coding profile (plus optional strict `--config` profiles for compatibility), direct `rodentd` authorize/complete, streaming Chat Completions, the same tool adapters and security guardrails, per-run JSONL transcripts, and a ratatui tool-detail/trace inspector. Full key bindings, CLI flags, config rules, and verification steps are in that guide.
 - **No MCP bridge or generic any-harness adapter yet.** `rodentd` is a data-plane policy API, not a model endpoint; existing coding-agent harnesses cannot simply point at it. Custom harnesses in other languages can implement `/v1/authorize` + `/v1/complete` over the Unix socket.
 - **Known limits**: synthetic/scripted demo is not a real model; TCP after the validated SYN is modeled logically; no NAT, IPv6 forwarding, IP fragmentation, DNS negative caching, multi-hop WAN transit, or tamper-evident state. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 

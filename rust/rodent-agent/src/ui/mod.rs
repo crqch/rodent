@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io::{self, Stdout};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,7 @@ use crate::agent::{
 };
 use crate::error::AgentError;
 use crate::provider::{ToolCall, Usage};
+use crate::session::SessionFile;
 use crate::transcript::RunSummary;
 
 #[allow(clippy::large_enum_variant)]
@@ -89,6 +92,7 @@ pub struct App {
     rx: Option<UnboundedReceiver<UiEvent>>,
     key_source: String,
     daemon_label: String,
+    session_id: String,
     agent_name: String,
     model_name: String,
     base_url: String,
@@ -123,11 +127,13 @@ pub struct App {
 impl App {
     pub fn new(agent: Agent, opts: UiOptions) -> Self {
         let (tx, rx) = unbounded_channel();
+        let initial_session = agent.session_file();
         let agent_name = agent.config.agent.clone();
         let model_name = agent.config.model.model.clone();
         let base_url = agent.config.model.base_url.clone();
         let socket_path = agent.config.policy.socket.clone();
         let workspace_display = agent.workspace_display.clone();
+        let session_id = agent.session_id.clone();
         let tool_infos = agent.tool_infos();
         let tool_services = tool_infos
             .iter()
@@ -136,12 +142,13 @@ impl App {
         let starting_input = sanitize_text(&opts.initial_input);
         let input: Vec<char> = starting_input.chars().collect();
         let cursor = input.len();
-        Self {
+        let mut app = Self {
             agent: Arc::new(Mutex::new(agent)),
             tx,
             rx: Some(rx),
             key_source: opts.key_source,
             daemon_label: opts.daemon_label,
+            session_id,
             agent_name,
             model_name,
             base_url,
@@ -171,6 +178,211 @@ impl App {
             should_quit: false,
             color: opts.color,
             task: None,
+        };
+        if !initial_session.runs.is_empty() {
+            let run_count = initial_session.runs.len();
+            let short = initial_session.short_id();
+            app.load_session_history(&initial_session);
+            app.push_notice(
+                format!(
+                    "Resumed session {short} ({run_count} saved run(s)). /new starts a fresh session; /sessions lists history."
+                ),
+                false,
+            );
+        }
+        app
+    }
+
+    fn load_session_history(&mut self, session: &SessionFile) {
+        self.items.clear();
+        self.focus_tool = None;
+        self.last_summary = None;
+        self.transcript_path = None;
+        self.scroll = usize::MAX;
+        self.max_scroll = 0;
+        self.auto_scroll = true;
+        self.history = session.prompts.clone();
+        self.history_pos = None;
+        self.draft_before_history.clear();
+        self.session_id = session.session_id.clone();
+        let prompts: Vec<String> = if session.prompts.len() >= session.runs.len() {
+            session.prompts.clone()
+        } else {
+            session
+                .messages
+                .iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content.clone())
+                .collect()
+        };
+        for (run_idx, run) in session.runs.iter().enumerate() {
+            if let Some(prompt) = prompts.get(run_idx)
+                && !prompt.is_empty()
+            {
+                self.items.push(DisplayItem::User {
+                    text: prompt.clone(),
+                });
+            }
+            let path = Path::new(&run.transcript_path);
+            match fs::read_to_string(path) {
+                Ok(data) => {
+                    for line in data.lines() {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        if let Ok(record) = serde_json::from_str::<serde_json::Value>(line) {
+                            self.replay_record(&record);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.push_notice(
+                        format!(
+                            "History transcript unavailable: {} ({err})",
+                            run.transcript_path
+                        ),
+                        true,
+                    );
+                }
+            }
+            self.transcript_path = Some(run.transcript_path.clone());
+        }
+        self.scroll = usize::MAX;
+    }
+
+    fn replay_record(&mut self, record: &serde_json::Value) {
+        let Some(kind) = record.get("type").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let text = |key: &str| {
+            record
+                .get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let num = |key: &str| record.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+        let boolean = |key: &str| record.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+        let optional_text = |key: &str| {
+            record
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        };
+        let optional_trace = |key: &str| record.get(key).filter(|v| !v.is_null()).cloned();
+        match kind {
+            "model_response" => {
+                let tool_calls = record
+                    .get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|call| ToolCall {
+                                id: call
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                name: call
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                arguments: call
+                                    .get("arguments")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let usage = record
+                    .get("usage")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<Usage>(v).ok())
+                    .unwrap_or_default()
+                    .normalize();
+                self.on_model_response(ModelResponseEvent {
+                    turn: num("turn"),
+                    latency_ms: num("latency_ms"),
+                    content: text("content"),
+                    tool_calls,
+                    finish_reason: text("finish_reason"),
+                    usage,
+                });
+            }
+            "policy_decision" => {
+                self.on_agent_event(AgentEvent::PolicyDecision(PolicyDecisionEvent {
+                    turn: num("turn"),
+                    tool_call_index: num("tool_call_index"),
+                    tool_call_id: text("tool_call_id"),
+                    tool: text("tool"),
+                    service: text("service"),
+                    allowed: boolean("allowed"),
+                    flow_id: text("flow_id"),
+                    verdict: text("verdict"),
+                    code: text("code"),
+                    latency_ms: num("latency_ms"),
+                    trace: optional_trace("trace"),
+                }));
+            }
+            "policy_complete" => {
+                self.on_agent_event(AgentEvent::PolicyComplete(PolicyCompleteEvent {
+                    turn: num("turn"),
+                    tool_call_index: num("tool_call_index"),
+                    tool_call_id: text("tool_call_id"),
+                    tool: text("tool"),
+                    flow_id: text("flow_id"),
+                    ok: boolean("ok"),
+                    verdict: text("verdict"),
+                    code: text("code"),
+                    latency_ms: num("latency_ms"),
+                    trace: optional_trace("trace"),
+                    error: optional_text("error"),
+                }));
+            }
+            "tool_result" => {
+                self.on_agent_event(AgentEvent::ToolResult(ToolResultEvent {
+                    turn: num("turn"),
+                    tool_call_index: num("tool_call_index"),
+                    tool_call_id: text("tool_call_id"),
+                    tool: text("tool"),
+                    service: text("service"),
+                    allowed: boolean("allowed"),
+                    executed: boolean("executed"),
+                    tool_ok: record.get("tool_ok").and_then(|v| v.as_bool()),
+                    flow_id: text("flow_id"),
+                    output: text("output"),
+                    output_bytes: num("output_bytes").max(0) as usize,
+                    summary: text("summary"),
+                    error: text("error"),
+                    exec_ms: record.get("exec_ms").and_then(|v| v.as_i64()),
+                    code: text("code"),
+                    completion_error: optional_text("completion_error"),
+                }));
+            }
+            "tool_error" => {
+                self.on_agent_event(AgentEvent::ToolError(ToolErrorEvent {
+                    turn: num("turn"),
+                    tool_call_index: num("tool_call_index"),
+                    tool_call_id: text("tool_call_id"),
+                    tool: text("tool"),
+                    error: text("error"),
+                    message: text("message"),
+                }));
+            }
+            "run_end" => {
+                if let Ok(summary) = serde_json::from_value::<RunSummary>(record.clone()) {
+                    let error = if summary.error.is_empty() {
+                        None
+                    } else {
+                        Some(summary.error.clone())
+                    };
+                    self.on_agent_event(AgentEvent::RunFinished { summary, error });
+                }
+            }
+            _ => {}
         }
     }
 
@@ -430,6 +642,13 @@ impl App {
                         err.unwrap_or_else(|| "run failed before writing a transcript".into());
                     self.push_notice(format!("run failed: {msg}"), true);
                     self.run_finished_seen = true;
+                } else if let Some(msg) = err
+                    && self
+                        .last_summary
+                        .as_ref()
+                        .is_some_and(|s| s.status == "completed")
+                {
+                    self.push_notice(format!("post-run error: {msg}"), true);
                 }
                 self.follow();
             }
@@ -474,6 +693,7 @@ impl App {
                     match guard.reset_session() {
                         Ok(()) => {
                             self.workspace_display = guard.workspace_display.clone();
+                            self.session_id = guard.session_id.clone();
                             drop(guard);
                             self.items.clear();
                             self.focus_tool = None;
@@ -501,7 +721,8 @@ impl App {
             "/status" => {
                 self.push_notice(
                     format!(
-                        "agent {} · model {} @ {} · rodentd {} (socket {}) · key {} · workspace {}",
+                        "session {} · agent {} · model {} @ {} · rodentd {} (socket {}) · key {} · workspace {}",
+                        self.session_id,
                         self.agent_name,
                         self.model_name,
                         self.base_url,
@@ -516,6 +737,90 @@ impl App {
                     ),
                     false,
                 );
+            }
+            "/sessions" => {
+                if self.running {
+                    self.push_notice(
+                        "Cancel the active run before listing or resuming sessions.",
+                        true,
+                    );
+                } else {
+                    let guard = self.agent.lock().await;
+                    let sessions = guard.list_sessions();
+                    let current = guard.session_id.clone();
+                    drop(guard);
+                    if sessions.is_empty() {
+                        self.push_notice("No saved sessions yet.", false);
+                    } else {
+                        let mut msg =
+                            String::from("Saved sessions (newest first; /resume <number|id>):");
+                        for (i, session) in sessions.iter().enumerate() {
+                            let marker = if session.session_id == current {
+                                "*"
+                            } else {
+                                " "
+                            };
+                            let when = session
+                                .updated_at
+                                .get(..19)
+                                .unwrap_or(&session.updated_at)
+                                .replace('T', " ");
+                            let last = session
+                                .prompts
+                                .last()
+                                .map(|p| {
+                                    let preview =
+                                        truncate_display(&sanitize_text(p).replace('\n', " "), 56);
+                                    format!(" · last: \"{preview}\"")
+                                })
+                                .unwrap_or_default();
+                            msg.push_str(&format!(
+                                "\n {marker}{}. {} · {} · {} run(s){}",
+                                i + 1,
+                                session.session_id,
+                                when,
+                                session.runs.len(),
+                                last
+                            ));
+                        }
+                        self.push_notice(msg, false);
+                    }
+                }
+            }
+            "/resume" => {
+                if rest.is_empty() {
+                    self.push_notice("usage: /resume <number|session-id>", true);
+                } else if self.running {
+                    self.push_notice(
+                        "Cancel the active run before resuming another session.",
+                        true,
+                    );
+                } else {
+                    let mut guard = self.agent.lock().await;
+                    match guard.resume_session(rest) {
+                        Ok(session) => {
+                            let model_name = guard.config.model.model.clone();
+                            let workspace_display = guard.workspace_display.clone();
+                            let snapshot = guard.session_file();
+                            drop(guard);
+                            self.model_name = model_name;
+                            self.workspace_display = workspace_display;
+                            self.load_session_history(&snapshot);
+                            self.push_notice(
+                                format!(
+                                    "Resumed session {} ({} run(s)).",
+                                    session.short_id(),
+                                    session.runs.len()
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            drop(guard);
+                            self.push_notice(format!("resume failed: {e}"), true);
+                        }
+                    }
+                }
             }
             "/model" => {
                 if rest.is_empty() {
@@ -932,6 +1237,8 @@ impl App {
         for (cmd, desc) in [
             ("/help", "show this help"),
             ("/new", "start a fresh conversation/session"),
+            ("/sessions", "list saved session history"),
+            ("/resume <n|id>", "resume a saved session by number or id"),
             ("/model [id]", "show or change the model for this session"),
             ("/tools", "list configured tools and mapped services"),
             ("/status", "show session, socket, daemon, and key source"),
@@ -1325,6 +1632,15 @@ impl App {
                 ),
                 self.dim_style(),
             )));
+            if !self.workspace_display.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "Session {} · workspace {}",
+                        self.session_id, self.workspace_display
+                    ),
+                    self.dim_style(),
+                )));
+            }
             lines.push(Line::from(""));
             lines.extend(wrap_styled(
                 "Type a prompt below. Every model tool call is authorized by rodentd before an adapter can run; denied calls are never executed.",
@@ -2110,8 +2426,9 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await;
         assert!(app.show_help);
-        let text = render(&mut app, 90, 30);
+        let text = render(&mut app, 100, 45);
         assert!(text.contains("keyboard & commands"), "{text}");
+        assert!(text.contains("/sessions"), "{text}");
         assert!(text.contains("Live model runs only"), "{text}");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .await;
@@ -2507,6 +2824,60 @@ mod tests {
         let text = render(&mut app, 110, 40);
         assert!(text.contains("Transcript: "), "{text}");
         assert!(text.contains(".jsonl"), "{text}");
+        let old_session = app.session_id.clone();
+
+        // Saved session history is listed and can be resumed after /new.
+        app.handle_paste("/sessions").await;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        let text = render(&mut app, 120, 45);
+        assert!(text.contains("Saved sessions"), "{text}");
+        assert!(text.contains(&old_session), "{text}");
+        assert!(text.contains("last: \"say hi\""), "{text}");
+
+        app.handle_paste("/new").await;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert_ne!(app.session_id, old_session);
+        assert!(app.last_summary.is_none());
+        let text = render(&mut app, 110, 36);
+        assert!(!text.contains("hello back"), "{text}");
+        assert!(text.contains("Started a new session."), "{text}");
+
+        app.handle_paste("/resume 1").await;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert_eq!(app.session_id, old_session);
+        assert_eq!(app.history, vec!["say hi".to_string()]);
+        assert_eq!(
+            app.last_summary.as_ref().map(|s| s.status.as_str()),
+            Some("completed")
+        );
+        let text = render(&mut app, 110, 40);
+        assert!(text.contains("› say hi"), "{text}");
+        assert!(text.contains("hello back"), "{text}");
+        assert!(text.contains("Resumed session"), "{text}");
+        assert!(text.contains("run completed"), "{text}");
+
+        // A fresh App for a resumed Agent reconstructs transcript history too.
+        let mut resumed_agent =
+            Agent::new(make_config(dir.path(), vec![]), Arc::new(DummyProvider)).unwrap();
+        let session = resumed_agent.latest_session().unwrap();
+        resumed_agent.load_session(&session).unwrap();
+        let mut resumed_app = App::new(
+            resumed_agent,
+            UiOptions {
+                key_source: "env TEST_KEY".into(),
+                daemon_label: "ok test-version".into(),
+                color: false,
+                initial_input: String::new(),
+            },
+        );
+        let text = render(&mut resumed_app, 120, 45);
+        assert!(text.contains("Resumed session"), "{text}");
+        assert!(text.contains("› say hi"), "{text}");
+        assert!(text.contains("hello back"), "{text}");
+        assert_eq!(resumed_app.history, vec!["say hi".to_string()]);
     }
 
     #[test]

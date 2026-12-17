@@ -15,6 +15,8 @@ pub const DEFAULT_SOCKET_PATH: &str = ".rodent/rodentd.sock";
 pub const DEFAULT_MAX_PAYLOAD: i64 = 1 << 20;
 const MAX_CONFIG_PAYLOAD: i64 = 1 << 20;
 
+pub const BUILTIN_SYSTEM_PROMPT: &str = "You are Builder, a coding agent running in the current workspace. You can inspect and edit files with repo_read, repo_write, and repo_list, run allowlisted project commands with ci_run (for example go test ./...), and record notes with artifact_store. Every tool call is authorized by the rodent network policy daemon (rodentd) before an adapter can execute; if a call is blocked, report the denial code and adapt without trying to bypass policy. Keep paths relative to the workspace, verify your changes, and finish with a concise summary.";
+
 pub const ADAPTER_SYNTHETIC: &str = "synthetic";
 pub const ADAPTER_FS_READ: &str = "fs.read";
 pub const ADAPTER_FS_WRITE: &str = "fs.write";
@@ -195,6 +197,85 @@ pub struct Config {
 }
 
 impl Config {
+    /// Built-in default profile used when `rodent-agent` is launched without
+    /// `--config`. It runs as the default lab's Builder agent in the current
+    /// working directory with a small set of workspace tools.
+    pub fn builtin() -> Result<Self, AgentError> {
+        let cwd = std::env::current_dir()
+            .map_err(|e| AgentError::config(format!("resolve current directory: {e}")))?;
+        let workspace = cwd.to_string_lossy().to_string();
+        let value = serde_json::json!({
+            "agent": "builder",
+            "model": {
+                "provider": "openai",
+                "base_url": DEFAULT_BASE_URL,
+                "model": DEFAULT_MODEL,
+                "api_key_env": DEFAULT_API_KEY_ENV,
+                "max_tokens": 1600,
+                "temperature": 0.2,
+                "timeout_seconds": 120,
+                "max_retries": 2
+            },
+            "policy": {
+                "socket": DEFAULT_SOCKET_PATH,
+                "max_payload_bytes": DEFAULT_MAX_PAYLOAD
+            },
+            "system_prompt": BUILTIN_SYSTEM_PROMPT,
+            "tools": [
+                {
+                    "name": "repo_read",
+                    "service": "repo.read.northstar.rodent",
+                    "adapter": "fs.read",
+                    "description": "Read a UTF-8 file inside the workspace. Args: {\"path\": \"relative/path\"}."
+                },
+                {
+                    "name": "repo_write",
+                    "service": "repo.write.northstar.rodent",
+                    "adapter": "fs.write",
+                    "description": "Write a UTF-8 file inside the workspace, creating parent directories if needed. Args: {\"path\": \"relative/path\", \"content\": \"full file contents\"}."
+                },
+                {
+                    "name": "repo_list",
+                    "service": "repo.read.northstar.rodent",
+                    "adapter": "fs.list",
+                    "description": "List entries in a workspace directory. Args: {\"path\": \"relative/dir\"}."
+                },
+                {
+                    "name": "ci_run",
+                    "service": "ci.run.northstar.rodent",
+                    "adapter": "cmd.run",
+                    "description": "Run an allowlisted project command in the workspace. Args: {\"program\": \"go\", \"args\": [\"test\", \"./...\"]}.",
+                    "allowed_programs": [
+                        "go", "git", "cargo", "sh", "bash", "echo", "ls", "cat",
+                        "grep", "rg", "find", "sed", "awk", "make", "python3", "node"
+                    ],
+                    "timeout_seconds": 30,
+                    "max_output_bytes": 32768
+                },
+                {
+                    "name": "artifact_store",
+                    "service": "artifact.store.northstar.rodent",
+                    "adapter": "synthetic",
+                    "description": "Record a short release note as a synthetic build artifact. Args: {\"input\": \"one-line release note\"}.",
+                    "reply": "Stored artifact note for request {input} (synthetic)."
+                }
+            ],
+            "limits": {
+                "max_turns": 16,
+                "max_tool_calls": 32,
+                "max_total_tokens": 0,
+                "max_allowance_usd": 0.0,
+                "max_wall_seconds": 600
+            },
+            "workspace": workspace,
+            "ephemeral_workspace": false,
+            "transcript_dir": DEFAULT_TRANSCRIPT_DIR,
+            "denial_detail": "code",
+            "user_agent": DEFAULT_USER_AGENT
+        });
+        Self::parse(value.to_string().as_bytes(), "built-in profile")
+    }
+
     pub fn load(path: &Path) -> Result<Self, AgentError> {
         let data = fs::read(path)
             .map_err(|e| AgentError::config(format!("read config {}: {e}", path.display())))?;
@@ -471,6 +552,72 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Prepare the workspace for an existing session. For ephemeral
+    /// workspaces this reuses the session's existing copy when present, or
+    /// creates one if it is missing.
+    pub fn resume_workspace(&self, session_id: &str) -> Result<PreparedWorkspace, AgentError> {
+        if session_id.is_empty()
+            || session_id.contains('/')
+            || session_id.contains('\\')
+            || session_id.contains("..")
+        {
+            return Err(AgentError::config(format!(
+                "invalid session id {session_id:?}"
+            )));
+        }
+        if self.workspace.trim().is_empty() {
+            return Ok(PreparedWorkspace {
+                root: PathBuf::new(),
+                display: String::new(),
+            });
+        }
+        if !self.ephemeral_workspace {
+            return self.prepare_workspace(session_id);
+        }
+        let display = Path::new(&self.transcript_dir)
+            .join("workspaces")
+            .join(session_id)
+            .join("workspace");
+        let dest = fs::canonicalize(&self.transcript_dir)
+            .unwrap_or_else(|_| {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(&self.transcript_dir)
+            })
+            .join("workspaces")
+            .join(session_id)
+            .join("workspace");
+        match fs::symlink_metadata(&dest) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(AgentError::config(format!(
+                        "ephemeral workspace {} is not a directory",
+                        dest.display()
+                    )));
+                }
+                let root = fs::canonicalize(&dest).map_err(|e| {
+                    AgentError::config(format!(
+                        "resolve ephemeral workspace {}: {e}",
+                        dest.display()
+                    ))
+                })?;
+                Ok(PreparedWorkspace {
+                    root,
+                    display: display.to_string_lossy().to_string(),
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.prepare_workspace(session_id)
+            }
+            Err(e) => Err(AgentError::config(format!(
+                "stat ephemeral workspace {}: {e}",
+                dest.display()
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PreparedWorkspace {
     pub root: PathBuf,
@@ -603,6 +750,44 @@ mod tests {
         v["limits"]["max_turns"] = serde_json::json!(0);
         let cfg = Config::parse(v.to_string().as_bytes(), "t.json").unwrap();
         assert_eq!(cfg.limits.max_turns, 12);
+    }
+
+    #[test]
+    fn builtin_profile_is_a_valid_configless_default() {
+        let cfg = Config::builtin().unwrap();
+        assert_eq!(cfg.agent, "builder");
+        assert_eq!(cfg.model.provider, "openai");
+        assert_eq!(cfg.model.model, DEFAULT_MODEL);
+        assert_eq!(cfg.model.base_url, DEFAULT_BASE_URL);
+        assert_eq!(cfg.policy.socket, DEFAULT_SOCKET_PATH);
+        assert_eq!(cfg.transcript_dir, DEFAULT_TRANSCRIPT_DIR);
+        assert_eq!(cfg.denial_detail, "code");
+        assert!(cfg.system_prompt.contains("Builder"));
+        assert!(!cfg.workspace.is_empty());
+        assert!(!cfg.ephemeral_workspace);
+        let names: Vec<&str> = cfg.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "repo_read",
+                "repo_write",
+                "repo_list",
+                "ci_run",
+                "artifact_store"
+            ]
+        );
+        let adapters: Vec<&str> = cfg.tools.iter().map(|t| t.adapter.as_str()).collect();
+        assert_eq!(
+            adapters,
+            vec!["fs.read", "fs.write", "fs.list", "cmd.run", "synthetic"]
+        );
+        let registry =
+            crate::tools::ToolRegistry::build(&cfg.tools, Path::new(&cfg.workspace), &cfg.agent)
+                .unwrap();
+        assert_eq!(registry.tool_infos().len(), 5);
+        assert!(registry.get("repo_read").is_some());
+        assert!(registry.get("ci_run").is_some());
+        assert!(registry.get("artifact_store").is_some());
     }
 
     #[test]

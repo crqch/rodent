@@ -10,6 +10,7 @@ use crate::policy::{AuthorizeRequest, AuthorizeResponse, CompleteRequest, Policy
 use crate::provider::{
     ChatRequest, DeltaCallback, Message, Provider, StreamDelta, ToolCall, Usage,
 };
+use crate::session::{SessionFile, SessionRun, SessionStore, now_timestamp};
 use crate::tools::ToolRegistry;
 use crate::transcript::{
     RunSummary, TranscriptWriter, compact_json, display_transcript_path, generate_run_id,
@@ -197,6 +198,9 @@ pub struct Agent {
     pub messages: Vec<Message>,
     pub totals: SessionTotals,
     pub workspace_display: String,
+    pub runs: Vec<SessionRun>,
+    pub prompts: Vec<String>,
+    session_created_at: String,
     provider: Arc<dyn Provider>,
     policy: PolicyClient,
     registry: ToolRegistry,
@@ -217,6 +221,9 @@ impl Agent {
             messages,
             totals: SessionTotals::default(),
             workspace_display: prepared.display,
+            runs: Vec::new(),
+            prompts: Vec::new(),
+            session_created_at: now_timestamp(),
             provider,
             policy,
             registry,
@@ -242,6 +249,135 @@ impl Agent {
         self.registry = registry;
         self.messages = vec![Message::system(self.system_prompt.clone())];
         self.totals = SessionTotals::default();
+        self.runs.clear();
+        self.prompts.clear();
+        self.session_created_at = now_timestamp();
+        Ok(())
+    }
+
+    pub fn session_store(&self) -> SessionStore {
+        SessionStore::new(&self.config.transcript_dir)
+    }
+
+    pub fn session_file(&self) -> SessionFile {
+        let mut session = SessionFile::new(
+            self.session_id.clone(),
+            self.config.agent.clone(),
+            self.config.model.model.clone(),
+            self.config.model.base_url.clone(),
+            self.config.workspace.clone(),
+            self.messages.clone(),
+        );
+        session.created_at = self.session_created_at.clone();
+        session.updated_at = now_timestamp();
+        session.runs = self.runs.clone();
+        session.prompts = self.prompts.clone();
+        session
+    }
+
+    pub fn save_session(&self) -> Result<(), AgentError> {
+        let session = self.session_file();
+        self.session_store()
+            .save(&session)
+            .map_err(AgentError::session)
+    }
+
+    /// Most recent saved session for this agent and configured workspace.
+    pub fn latest_session(&self) -> Option<SessionFile> {
+        self.session_store()
+            .list()
+            .into_iter()
+            .find(|s| s.agent == self.config.agent && s.workspace == self.config.workspace)
+    }
+
+    /// Saved sessions for this agent, newest first.
+    pub fn list_sessions(&self) -> Vec<SessionFile> {
+        self.session_store()
+            .list()
+            .into_iter()
+            .filter(|s| s.agent == self.config.agent)
+            .collect()
+    }
+
+    pub fn find_session(&self, reference: &str) -> Result<SessionFile, AgentError> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return Err(AgentError::config("session reference is required"));
+        }
+        let sessions = self.list_sessions();
+        if let Ok(index) = reference.parse::<usize>() {
+            if index >= 1 && index <= sessions.len() {
+                return Ok(sessions[index - 1].clone());
+            }
+            return Err(AgentError::config(format!(
+                "session number {index} is out of range (1..{})",
+                sessions.len()
+            )));
+        }
+        let matches: Vec<SessionFile> = sessions
+            .into_iter()
+            .filter(|s| s.session_id == reference || s.session_id.starts_with(reference))
+            .collect();
+        match matches.len() {
+            0 => Err(AgentError::config(format!(
+                "session {reference:?} not found; use /sessions"
+            ))),
+            1 => Ok(matches.into_iter().next().unwrap()),
+            _ => Err(AgentError::config(format!(
+                "session prefix {reference:?} is ambiguous; use more characters or /sessions"
+            ))),
+        }
+    }
+
+    pub fn resume_session(&mut self, reference: &str) -> Result<SessionFile, AgentError> {
+        let session = self.find_session(reference)?;
+        self.load_session(&session)?;
+        Ok(session)
+    }
+
+    /// Restore the conversation state from a saved session. The configured
+    /// agent and tool profile stay authoritative; one system message is kept
+    /// at the front of the model context.
+    pub fn load_session(&mut self, session: &SessionFile) -> Result<(), AgentError> {
+        if session.agent != self.config.agent {
+            return Err(AgentError::session(format!(
+                "session {} belongs to agent {:?}, but this client is configured as {:?}",
+                session.session_id, session.agent, self.config.agent
+            )));
+        }
+        let prepared = self.config.resume_workspace(&session.session_id)?;
+        let registry = ToolRegistry::build(&self.config.tools, &prepared.root, &self.config.agent)?;
+        self.session_id = session.session_id.clone();
+        self.workspace_display = prepared.display;
+        self.registry = registry;
+        let mut messages = session.messages.clone();
+        match messages.first_mut() {
+            Some(first) if first.role == "system" => {
+                first.content = self.system_prompt.clone();
+            }
+            _ => messages.insert(0, Message::system(self.system_prompt.clone())),
+        }
+        self.messages = messages;
+        if !session.model.trim().is_empty() {
+            self.config.model.model = session.model.trim().to_string();
+        }
+        self.runs = session.runs.clone();
+        self.prompts = session.prompts.clone();
+        self.session_created_at = if session.created_at.is_empty() {
+            now_timestamp()
+        } else {
+            session.created_at.clone()
+        };
+        self.totals = SessionTotals {
+            runs: self.runs.len() as i64,
+            turns: self.runs.iter().map(|r| r.turns).sum(),
+            tool_calls: self.runs.iter().map(|r| r.tool_calls).sum(),
+            allowed_calls: self.runs.iter().map(|r| r.allowed_calls).sum(),
+            denied_calls: self.runs.iter().map(|r| r.denied_calls).sum(),
+            tool_errors: self.runs.iter().map(|r| r.tool_errors).sum(),
+            total_tokens: self.runs.iter().map(|r| r.total_tokens).sum(),
+            allowance_usd: self.runs.iter().map(|r| r.allowance_usd).sum(),
+        };
         Ok(())
     }
 
@@ -796,6 +932,11 @@ impl Agent {
         if prompt.is_empty() {
             return Err(AgentError::config("task is required"));
         }
+        self.prompts.push(prompt.to_string());
+        if self.prompts.len() > 200 {
+            let excess = self.prompts.len() - 200;
+            self.prompts.drain(0..excess);
+        }
         let run_id = generate_run_id();
         let transcript_path = display_transcript_path(&self.config.transcript_dir, &run_id);
         let mut writer = TranscriptWriter::create(std::path::Path::new(&transcript_path))
@@ -935,6 +1076,10 @@ impl Agent {
         );
         if let Err(e) = end_res {
             return Err(AgentError::transcript(e));
+        }
+        self.runs.push(SessionRun::from(&summary));
+        if let Err(e) = self.save_session() {
+            return Err(AgentError::session(format!("save session: {e}")));
         }
         result.map(|_| summary)
     }
@@ -2086,6 +2231,122 @@ mod tests {
             err.to_string()
                 .contains("allowance budget exceeded ($0.7500 > $0.5000)")
         );
+        policy_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn sessions_persist_resume_and_restore_model_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("rodentd.sock");
+        let (_, policy_handle) = spawn_policy(&socket, PolicyBehavior::default()).await;
+        let cfg = make_config(
+            dir.path(),
+            &socket,
+            vec![synthetic_tool(
+                "web_search",
+                "web.search.atlas.rodent",
+                "results for {input}",
+            )],
+            default_limits(),
+            "code",
+            None,
+        );
+        let saved_cfg = cfg.clone();
+        let provider = FakeProvider::new(vec![
+            Ok(tool_response(
+                "checking",
+                vec![ToolCall {
+                    id: "call-s1".into(),
+                    name: "web_search".into(),
+                    arguments: r#"{"input":"history"}"#.into(),
+                }],
+                15,
+                None,
+            )),
+            Ok(final_response("first answer", 7)),
+            Ok(final_response("second answer", 5)),
+        ]);
+        let mut agent = Agent::new(cfg, provider.clone()).unwrap();
+        let session_id = agent.session_id.clone();
+        let first = agent
+            .run_prompt("first prompt", None, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(first.status, "completed");
+        assert_eq!(agent.prompts, vec!["first prompt"]);
+        assert_eq!(agent.runs.len(), 1);
+
+        let store = crate::session::SessionStore::new(&saved_cfg.transcript_dir);
+        let session_path = store.path_for(&session_id);
+        assert!(session_path.exists());
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&session_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode & 0o077, 0);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
+        assert_eq!(saved["session_id"], session_id);
+        assert_eq!(saved["agent"], "scout");
+        assert_eq!(saved["workspace"], saved_cfg.workspace);
+        assert_eq!(saved["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["runs"][0]["run_id"], first.run_id);
+        assert_eq!(saved["runs"][0]["status"], "completed");
+        assert_eq!(saved["prompts"], serde_json::json!(["first prompt"]));
+        assert_eq!(saved["messages"].as_array().unwrap().len(), 5);
+
+        let mut resumed = Agent::new(saved_cfg, provider.clone()).unwrap();
+        assert_ne!(resumed.session_id, session_id);
+        let latest = resumed.latest_session().unwrap();
+        assert_eq!(latest.session_id, session_id);
+        let listed = resumed.list_sessions();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].session_id, session_id);
+        let restored = resumed.resume_session("1").unwrap();
+        assert_eq!(restored.session_id, session_id);
+        assert_eq!(resumed.session_id, session_id);
+        assert_eq!(resumed.prompts, vec!["first prompt"]);
+        assert_eq!(resumed.messages.len(), 5);
+        assert_eq!(resumed.messages[0].role, "system");
+        assert_eq!(resumed.messages[1].content, "first prompt");
+        assert_eq!(resumed.messages[4].content, "first answer");
+        assert_eq!(resumed.totals.runs, 1);
+        assert_eq!(resumed.totals.turns, 2);
+
+        let second = resumed
+            .run_prompt("follow up", None, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(second.session_id, session_id);
+        assert_eq!(second.status, "completed");
+        assert_eq!(second.final_message, "second answer");
+        let provider_requests = provider.requests();
+        assert_eq!(provider_requests.len(), 3);
+        let roles: Vec<&str> = provider_requests[2]
+            .messages
+            .iter()
+            .map(|m| m.role.as_str())
+            .collect();
+        assert_eq!(
+            roles,
+            vec!["system", "user", "assistant", "tool", "assistant", "user"]
+        );
+        assert_eq!(provider_requests[2].messages[5].content, "follow up");
+        assert_eq!(provider_requests[2].session_id, session_id);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
+        assert_eq!(saved["runs"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            saved["prompts"],
+            serde_json::json!(["first prompt", "follow up"])
+        );
+
+        resumed.reset_session().unwrap();
+        assert_ne!(resumed.session_id, session_id);
+        assert!(resumed.runs.is_empty());
+        assert!(resumed.prompts.is_empty());
+        assert_eq!(resumed.messages.len(), 1);
+        assert_eq!(resumed.list_sessions().len(), 1);
         policy_handle.abort();
     }
 }

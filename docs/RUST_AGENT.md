@@ -3,9 +3,11 @@
 `rodent-agent` is the terminal-native Rust client for the rodent network policy
 harness. It is a full-screen TUI (built with `ratatui` + `crossterm`) that owns
 the conversation loop directly: model streaming, tool calls, `rodentd`
-authorization/completion, adapter execution, budgets, cancellation, and JSONL
-transcripts. It replaces the unreleased local web workbench; `rodentd` still
-exposes only `/v1/health`, `/v1/authorize`, and `/v1/complete`, and the Go
+authorization/completion, adapter execution, budgets, cancellation, persistent
+session history, and JSONL transcripts. Launch it with no arguments: a built-in
+default agent profile and session history replace the need for a config file.
+It replaces the unreleased local web workbench; `rodentd` still exposes only
+`/v1/health`, `/v1/authorize`, and `/v1/complete`, and the Go
 `rodent-harness run`/`validate` commands remain available as a reference CLI
 with scripted demo mode.
 
@@ -24,19 +26,53 @@ Rust toolchain in `rust/rust-toolchain.toml`; `Cargo.lock` pins crate versions.
 make build             # Go reference binaries: bin/rodent, bin/rodentd, bin/rodent-harness
 make rust-build        # cargo build --release -p rodent-agent; installs bin/rodent-agent
 # or, without installing:
-cargo run --manifest-path rust/Cargo.toml -p rodent-agent -- --config experiments/configs/scout-research.json
+cargo run --manifest-path rust/Cargo.toml -p rodent-agent
 
 # in one terminal:
 ./bin/rodent reset
 ./bin/rodentd &
-# in another terminal:
-./bin/rodent-agent --config experiments/configs/scout-research.json
+# in another terminal (no config needed):
+./bin/rodent-agent
 ```
 
-Run from the repository (or extracted release) root so relative paths such as
-`experiments/fixtures/workspace` resolve. The config's `task` (or `--task` /
-`--task-file`) is loaded into the prompt box; press **Enter** to send it, or
-edit it first. `/help` shows the key bindings and slash commands inside the TUI.
+`rodent-agent` launches directly into a session using the built-in Builder
+profile working in the current directory. Type a prompt and press **Enter**;
+`/help` shows the key bindings and slash commands inside the TUI. The previous
+session for the current agent and workspace is resumed automatically on launch
+(use `--new` to start fresh). To use another agent profile from the default lab
+you can optionally pass a strict harness config, for example
+`--config experiments/configs/scout-research.json` or
+`--config experiments/configs/oncall-wan.json`; `.task` (or `--task` /
+`--task-file`) is then prefilled in the prompt box for you to edit or send.
+
+### Built-in default profile (no config)
+
+With no `--config`, `rodent-agent` uses a built-in profile for the default lab:
+
+- Agent identity: `builder` (Northstar Build VLAN). Workspace: current working
+  directory (non-ephemeral, so edits and commands operate on the directory you
+  launch it from). Transcripts/sessions: `.rodent/runs/`.
+- Model defaults: `https://opencode.ai/inference/go/openai/v1`,
+  `deepseek-v4.1-flash`, `max_tokens: 1600`, `temperature: 0.2`, timeout 120s,
+  retries 2; API key env `OPENCODE_API_KEY`.
+- Limits: 16 turns, 32 tool calls, 600s wall clock; token/allowance budgets
+  unlimited by default.
+- Denial detail: `code`. Tool calls still require `rodentd` authorization.
+
+| Built-in tool | Adapter | Policy service |
+|---|---|---|
+| `repo_read` | `fs.read` | `repo.read.northstar.rodent` |
+| `repo_write` | `fs.write` | `repo.write.northstar.rodent` |
+| `repo_list` | `fs.list` | `repo.read.northstar.rodent` |
+| `ci_run` | `cmd.run` (allowlisted programs, 30s timeout, 32 KiB cap) | `ci.run.northstar.rodent` |
+| `artifact_store` | `synthetic` | `artifact.store.northstar.rodent` |
+
+`ci_run` allows common project commands (`go`, `git`, `cargo`, `sh`, `bash`,
+`echo`, `ls`, `cat`, `grep`, `rg`, `find`, `sed`, `awk`, `make`, `python3`,
+`node`). As with every `cmd.run` adapter, these execute as your OS user in the
+workspace; they are guardrails, not a kernel sandbox. Model, base URL,
+workspace, socket, transcript directory, and key flags still override the
+built-in defaults if supplied.
 
 ### Live model key
 
@@ -73,14 +109,15 @@ the daemon is available. Start it with `rodentd` (default socket
 ## CLI reference
 
 ```text
-rodent-agent --config <file> [options]
+rodent-agent [options]
 
-  --config FILE          strict harness config (JSON) — required
+  --config FILE          optional strict harness config (JSON); omit for built-in Builder profile
+  --new                  start a fresh session instead of resuming the latest one
   --task TEXT            initial prompt text (overrides config.task)
   --task-file FILE       read the initial prompt from FILE (overrides config.task)
-  --workspace DIR        workspace root for fs.* and cmd.run adapters
+  --workspace DIR        workspace root for fs.* and cmd.run adapters (default: current directory)
   --socket PATH          rodentd Unix socket (overrides policy.socket)
-  --transcript-dir DIR   transcript directory (overrides transcript_dir)
+  --transcript-dir DIR   transcript and session directory (overrides transcript_dir)
   --model ID             model id override
   --base-url URL         OpenAI-compatible base URL override
   --api-key-env NAME     API key environment variable override
@@ -89,9 +126,10 @@ rodent-agent --config <file> [options]
   --version / --help
 ```
 
-`--config` is required and the interactive TUI requires a TTY on stdin and
-stdout. Unknown flags exit with the standard clap usage error. The initial task
-is prefilled in the composer and is not automatically sent.
+No flags are required: the interactive TUI launches directly and requires a
+TTY on stdin and stdout. Unknown flags exit with the standard clap usage error.
+An initial task (when configured or passed via `--task`/`--task-file`) is
+prefilled in the composer and is not automatically sent.
 
 ## TUI guide
 
@@ -148,10 +186,12 @@ is prefilled in the composer and is not automatically sent.
 | Command | Action |
 |---|---|
 | `/help` | keyboard and command help |
-| `/new` | start a fresh conversation: new `session_id`, reset messages/totals, fresh ephemeral workspace copy |
+| `/new` | start a fresh conversation: new `session_id`, reset messages/totals, fresh ephemeral workspace copy (previous session stays saved) |
+| `/sessions` | list saved sessions for this agent, newest first, with run count and last prompt |
+| `/resume <n\|id>` | resume a saved session by list number or full/unique session-id prefix; restores model context and transcript view |
 | `/model [id]` | show the current model, or switch the model for subsequent runs |
 | `/tools` | list configured tool names and mapped policy services |
-| `/status` | show agent, model, base URL, `rodentd` status/socket, key source, workspace |
+| `/status` | show session id, agent, model, base URL, `rodentd` status/socket, key source, workspace |
 | `/transcript` | show the current/latest run transcript path |
 | `/quit`, `/exit` | leave when idle (blocked while a run is active) |
 
@@ -160,11 +200,40 @@ wait, running adapter (process-group kill for `cmd.run`, in-flight HTTP stream
 abort), or pending tool loop. `policy.complete` calls are not cancelled by the
 user token so an already-executed adapter is still audited.
 
-## Config compatibility
+## Sessions and history
 
-`rodent-agent` reads strict harness JSON configs with unknown-field rejection.
-It supports the same fields, defaults, and validation as
-`internal/harness/config.go`:
+Each prompt is a run inside a session. Sessions are persisted as one JSON file
+per session at `<transcript_dir>/sessions/<session_id>.json` (mode 0600; default
+`.rodent/runs/sessions/`). A session file stores the session id and timestamps,
+the agent/profile model and workspace, full model messages (for continuation),
+run summaries with transcript paths, and prompt history. API keys are never
+stored. Per-run JSONL transcripts remain the canonical audit records under
+`<transcript_dir>/<run-id>.jsonl`.
+
+- **Automatic resume:** on launch without `--new`, `rodent-agent` resumes the
+  most recently updated saved session matching the current agent and workspace,
+  restores its conversation context for the next model call, and rebuilds the
+  TUI history from that session's run transcripts (including tool calls,
+  policy decisions, trace evaluations, results, and run summaries). If no
+  session exists (or `--new` is passed), it starts fresh.
+- **Session switching:** `/sessions` lists saved sessions for the configured
+  agent; `/resume <number|id>` loads one; `/new` starts a fresh session without
+  deleting old ones. Runs that fail, are canceled, or hit limits are still
+  saved in history with their status/error and transcript.
+- **Resumed prompts:** `Up`/`Down` prompt history is restored from the session.
+  The current workspace and tool profile remain authoritative; if an ephemeral
+  workspace session is resumed, its existing copy is reused (or recreated if
+  missing).
+- **Failures:** malformed session files are skipped during listing; missing
+  history transcripts produce a visible notice while the model context still
+  resumes from the session file. A fresh session is only written after a run
+  completes.
+
+## Optional harness config compatibility
+
+`--config` is optional. When supplied, `rodent-agent` reads strict harness JSON
+configs with unknown-field rejection, supporting the same fields, defaults, and
+validation as `internal/harness/config.go`:
 
 ```json
 {
@@ -230,9 +299,10 @@ It supports the same fields, defaults, and validation as
 
 Each prompt is a run; conversation messages persist across prompts in one
 session (`system`, prior `user`/`assistant`/`tool` messages, and the new user
-prompt). `/new` resets the session ID, messages, and totals (and copies a new
-ephemeral workspace). Per-run limits are enforced at the same points as the Go
-harness:
+prompt), across process restarts via the saved session file. `/new` resets the
+session ID, messages, and totals (and copies a new ephemeral workspace) while
+keeping prior sessions saved. Per-run limits are enforced at the same points as
+the Go harness:
 
 - `max_turns`: tool calls returned on the final allowed turn are refused before
   authorization or execution because no turn remains to consume their results.
@@ -312,12 +382,13 @@ rust/
   Cargo.toml / Cargo.lock / rust-toolchain.toml
   rodent-agent/
     src/
-      main.rs             CLI flags, config/key setup, daemon preflight
+      main.rs             CLI flags, built-in/optional config, key setup, resume, daemon preflight
       lib.rs              module exports
-      config.rs           strict config parsing/defaults/validation, ephemeral workspace copy
+      config.rs           built-in default profile, strict optional config, workspace copy/resume
       secrets.rs          key resolution and 0600 checks (redacted key type)
       policy.rs           rodentd Unix-socket HTTP client (health/authorize/complete)
-      agent.rs            conversation loop, policy gating, budgets, transcripts, events
+      agent.rs            conversation loop, policy gating, budgets, transcripts, events, session load/save
+      session.rs          persistent session files (messages/runs/prompts) under transcript_dir/sessions
       provider/           OpenAI-compatible streaming client + wire types
       tools/              registry/adapters: synthetic, fs.*, cmd.run, http.fetch
       transcript.rs       JSONL writer/IDs/RunSummary
@@ -336,8 +407,9 @@ cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D war
 go test ./... -count=1 # Go reference CLI + engine/daemon/harness tests
 ```
 
-Rust coverage includes: strict config/default validation and ephemeral-workspace
-copying; key precedence/permission checks (including fallback `HOME` behavior);
+Rust coverage includes: built-in default profile and strict optional config
+validation, ephemeral-workspace copying/resume, persistent session save/list/
+load/resume; key precedence/permission checks (including fallback `HOME` behavior);
 fake Unix-socket `rodentd` round trips and error formatting; a fake
 TCP OpenAI-compatible server for SSE (split UTF-8/tool-call deltas/usage),
 non-streaming JSON, retries, and errors; adapter security and process-group
@@ -360,9 +432,11 @@ CLI.
 - The TUI requires a real terminal (TTY); it is not a headless/piped CLI.
 - Unix-like systems only (Unix sockets, process groups, mode bits); Windows is
   not supported.
-- Conversation history is in memory for the lifetime of the TUI process;
-  JSONL transcripts are an audit record, not a resume format. Restarting
-  `rodent-agent` starts a new session (and a new ephemeral workspace copy).
+- Session history is local plain JSON under `<transcript_dir>/sessions/`
+  (mode 0600) and includes model/tool content; protect it like transcripts.
+  `--new` starts fresh; malformed session files are skipped. If a transcript is
+  removed, the resumed TUI shows a notice but the model context still resumes
+  from the session file.
 - `rodent-agent` is live-model only and requires an API key; scripted demo runs
   are only in the Go reference CLI.
 - `fs.*` and `cmd.run` execute as your OS user and are guardrails, not a kernel

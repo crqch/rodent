@@ -109,23 +109,37 @@ demo mode, scenario gallery, or browser workbench.
 make build && make rust-build     # Go reference binaries + bin/rodent-agent
 ./bin/rodent reset
 ./bin/rodentd &
+./bin/rodent-agent                # configless: built-in Builder profile in cwd
+```
+
+No config file is required: the built-in Builder profile works in the current
+directory and resumes the latest saved session on launch. Saved sessions live
+under `.rodent/runs/sessions/`; `/sessions` lists them, `/resume <n|id>`
+restores one, and `/new` starts fresh. `/help` lists keys and commands
+(`/sessions`, `/resume`, `/model`, `/tools`, `/status`, `/transcript`, `/quit`);
+**Tab** opens the tool detail/trace panel and **Esc** cancels the active run
+(or closes the panel).
+
+To run one of the experiment profiles instead, pass it explicitly with
+`--config`, for example:
+
+```sh
 ./bin/rodent-agent --config experiments/configs/scout-research.json
+./bin/rodent-agent --config experiments/configs/oncall-wan.json
 ```
 
 The config's `task` is prefilled in the prompt box; press **Enter** to send it.
-`/help` lists keys and commands (`/new`, `/model`, `/tools`, `/status`,
-`/transcript`, `/quit`); **Tab** opens the tool detail/trace panel and **Esc**
-cancels the active run (or closes the panel). Try the WAN guardrail from the
-TUI: submit `oncall-wan` while `incident-bridge` is down to watch
-`message_synth` get `LINK_DOWN`, then run `./bin/rodent wan up incident-bridge`
-in another terminal and submit again to see it delivered via `atlas-meridian` /
-`research-in-02`. Policy and WAN edits stay in the operator CLI.
+Try the WAN guardrail from the TUI with `oncall-wan`: submit while
+`incident-bridge` is down to watch `message_synth` get `LINK_DOWN`, then run
+`./bin/rodent wan up incident-bridge` in another terminal and submit again to
+see it delivered via `atlas-meridian` / `research-in-02`. Policy and WAN edits
+stay in the operator CLI.
 
 Key resolution matches the Go harness: `--api-key-file` /
 `model.api_key_file` (mode 0600), then `$<model.api_key_env>` (default
 `$OPENCODE_API_KEY`), then `~/.config/rodent/opencode.key` (mode 0600). Every
-call writes a per-run JSONL transcript under `.rodent/runs/`. Strict harness
-configs remain compatible; `model.provider: "demo"` is rejected by the
+call writes a per-run JSONL transcript under `.rodent/runs/`. Optional strict
+harness configs remain compatible; `model.provider: "demo"` is rejected by the
 live-only Rust client and `demo_turns` is accepted/validated for compatibility
 but never replayed, while the Go reference CLI (`rodent-harness run --demo`)
 still supports scripted demos. See

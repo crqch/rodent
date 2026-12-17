@@ -62,12 +62,16 @@ These are the intended guarantees for this beta:
   `rodent-agent` is a full-screen TUI that reads keyboard/paste events and
   renders to the terminal; it opens no listening socket and adds no admin
   endpoints to `rodentd`. Model/tool/trace text is stripped of control
-  characters before rendering (paste input is sanitized too). Configs may name
-  local socket/transcript/key-file/workspace paths because they are launched
-  by the local operator with the same authority as the CLI; the Rust client is
-  live-model only and rejects `provider: "demo"`. The unreleased browser
-  workbench (`rodent-harness ui`) and its server/assets have been removed. See
-  [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
+  characters before rendering (paste input is sanitized too). It launches
+  configless with a built-in Builder profile working in the current directory
+  (including allowlisted `cmd.run` commands); optional `--config`/CLI paths may
+  name local socket/transcript/key-file/workspace paths because they are
+  launched by the local operator with the same authority as the CLI. The Rust
+  client is live-model only and rejects `provider: "demo"`. Session history is
+  stored as mode-0600 JSON under `<transcript_dir>/sessions/` and contains
+  model/tool content (never API keys); protect it like transcripts. The
+  unreleased browser workbench (`rodent-harness ui`) and its server/assets have
+  been removed. See [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
 
 ## Important limitations (not vulnerabilities)
 
@@ -100,11 +104,12 @@ These are the intended guarantees for this beta:
   to `rodentd`. `rodentd` is not a model endpoint, and existing coding harnesses
   cannot be made policy-enforced by pointing them at it.
 - **The terminal client shares your user's authority.** `fs.*` and `cmd.run`
-  adapters launched from `rodent-agent` run as your OS user, just like the CLI,
-  and the local operator can edit model endpoints, tool allowlists, key paths,
-  and workspaces by editing config flags/files — the same authority as the CLI.
-  Configured tool restrictions are policy guardrails, not a kernel sandbox; do
-  not treat a config from an untrusted source as safe to run. See
+  adapters launched from `rodent-agent` run as your OS user in the current
+  directory (built-in profile) or configured workspace, just like the CLI, and
+  the local operator can edit model endpoints, tool allowlists, key paths, and
+  workspaces by editing config flags/files. Configured tool restrictions are
+  policy guardrails, not a kernel sandbox; do not treat a config or workspace
+  from an untrusted source as safe to run. See
   [`docs/RUST_AGENT.md`](docs/RUST_AGENT.md).
 
 ## Adapter security notes

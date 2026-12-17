@@ -4,6 +4,7 @@ pub mod error;
 pub mod policy;
 pub mod provider;
 pub mod secrets;
+pub mod session;
 pub mod tools;
 pub mod transcript;
 pub mod ui;
