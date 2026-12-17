@@ -144,6 +144,29 @@ trace in the tool result), or `"none"` (generic `network_blocked` error).
 Zero disables the token/allowance caps. Hitting any limit stops the run with
 `status: "limit_exceeded"`, exit code 1, and a `run_end` record.
 
+## Comparing runs
+
+Every transcript ends with a `run_end` record containing the summary fields.
+Collect one line per run with `jq`:
+
+```sh
+for f in .rodent/runs/*.jsonl; do
+  jq -c 'select(.type=="run_end") | {run_id, agent, status, turns, tool_calls, allowed_calls, denied_calls, tool_errors, total_tokens, allowance_usd, duration_ms}' "$f"
+done
+```
+
+Denied and failed attempts are also explicit records:
+
+```sh
+jq -c 'select(.type=="tool_result" and .allowed==false) | {tool, service, code, flow_id, turn}' .rodent/runs/*.jsonl
+jq -c 'select(.type=="tool_result" and .allowed==true and .tool_ok==false) | {tool, error}' .rodent/runs/*.jsonl
+```
+
+Useful comparisons between an unrestricted harness and the routed harness are
+task success, number of turns/tool calls, denied attempts, tool errors, token
+use, and OpenCode allowance consumed. The offline e2e tests assert the same
+signals deterministically without spending model allowance.
+
 ## Direct commands
 
 ```sh
