@@ -15,6 +15,11 @@ func NewRunID(now time.Time) string { return generateRunID(now) }
 // are rejected so a copied workspace cannot smuggle in files outside the
 // source tree.
 func CopyDir(src, dst string) error {
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return fmt.Errorf("workspace source: %w", err)
+	}
+	src = resolved
 	info, err := os.Stat(src)
 	if err != nil {
 		return fmt.Errorf("workspace source: %w", err)

@@ -833,9 +833,19 @@ func TestServeReplacesStaleSocket(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "rodentd.sock")
 	statePath := filepath.Join(dir, "state.json")
-	// Simulate a crashed daemon: a socket path that exists but nobody listens.
-	if err := os.WriteFile(sock, []byte("stale"), 0o600); err != nil {
-		t.Fatalf("write stale socket path: %v", err)
+	// Simulate a crashed daemon: a Unix socket path that exists but nobody listens.
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen stale socket: %v", err)
+	}
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close stale listener: %v", err)
+	}
+	if fi, err := os.Lstat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("stale socket file was not created: mode=%v err=%v", fi.Mode(), err)
 	}
 
 	srv, err := daemon.New(daemon.Options{SocketPath: sock, StatePath: statePath})
@@ -866,6 +876,28 @@ func TestServeReplacesStaleSocket(t *testing.T) {
 	}
 	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket still exists after Serve returned: %v", err)
+	}
+}
+
+func TestServeRefusesToReplaceNonSocket(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(sock, []byte("precious state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := daemon.New(daemon.Options{SocketPath: sock, StatePath: filepath.Join(dir, "other-state.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = srv.Serve(ctx)
+	if err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+		t.Fatalf("Serve error = %v, want refusal for non-socket path", err)
+	}
+	data, rerr := os.ReadFile(sock)
+	if rerr != nil || string(data) != "precious state" {
+		t.Fatalf("Serve modified non-socket file: data=%q err=%v", data, rerr)
 	}
 }
 

@@ -420,8 +420,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 
 	httpClient := &http.Client{Timeout: time.Duration(cfg.Model.TimeoutSeconds) * time.Second}
 	modelClient := provider.NewOpenAIClient(cfg.Model.BaseURL, apiKey, httpClient)
-	if cfg.Model.MaxRetries > 0 {
-		modelClient.MaxRetries = cfg.Model.MaxRetries
+	if cfg.Model.MaxRetries != nil {
+		modelClient.MaxRetries = *cfg.Model.MaxRetries
 	}
 	modelClient.UserAgent = cfg.UserAgent
 	policyClient := policy.NewSocketClient(cfg.Policy.Socket)

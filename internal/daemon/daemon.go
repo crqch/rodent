@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/crqch/rodent/internal/engine"
@@ -26,7 +27,6 @@ const (
 	// Version is the rodentd release version.
 	Version = "0.1.0"
 
-	maxRequestBody    = 8 << 20
 	socketDialTimeout = 300 * time.Millisecond
 	shutdownTimeout   = 5 * time.Second
 )
@@ -219,7 +219,7 @@ func (s *Server) complete(req policy.CompleteRequest) (*policy.CompleteResponse,
 // decodeJSON enforces the 8 MiB body limit, rejects unknown fields, and
 // rejects trailing JSON values.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	r.Body = http.MaxBytesReader(w, r.Body, policy.MaxRequestBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -238,7 +238,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 func requestBodyError(err error) string {
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
-		return fmt.Sprintf("request body exceeds the %d byte limit", maxRequestBody)
+		return fmt.Sprintf("request body exceeds the %d byte limit", policy.MaxRequestBodyBytes)
 	}
 	if errors.Is(err, io.EOF) {
 		return "request body is empty"
@@ -289,7 +289,13 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("create socket directory: %w", err)
 	}
 
-	if _, err := os.Lstat(s.socketPath); err == nil {
+	if fi, err := os.Lstat(s.socketPath); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("refusing to replace %s: existing path is not a Unix socket", s.socketPath)
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+			return fmt.Errorf("refusing to replace socket %s: owned by uid %d, not current uid %d", s.socketPath, st.Uid, os.Geteuid())
+		}
 		conn, derr := net.DialTimeout("unix", s.socketPath, socketDialTimeout)
 		if derr == nil {
 			_ = conn.Close()

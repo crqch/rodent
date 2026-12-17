@@ -77,3 +77,26 @@ func TestPrepareWorkspaceRejectsSymlinks(t *testing.T) {
 		t.Fatalf("expected symlink rejection, got %v", err)
 	}
 }
+
+func TestPrepareWorkspaceResolvesSymlinkedSource(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real-fixture")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "file.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "fixture-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ws, err := harness.PrepareWorkspace(true, link, filepath.Join(root, "runs"), "run-link")
+	if err != nil {
+		t.Fatalf("prepare from symlinked workspace: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(ws, "file.txt"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("copied file = %q err=%v", data, err)
+	}
+}

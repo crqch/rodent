@@ -23,6 +23,9 @@ const (
 	DefaultUserAgent     = "rodent-harness/0.1"
 	DefaultTranscriptDir = ".rodent/runs"
 	DefaultMaxPayload    = 1 << 20 // 1 MiB of canonical tool arguments
+	// maxConfigPayloadBytes leaves enough room for JSON escaping and the
+	// request envelope within policy.MaxRequestBodyBytes (8 MiB).
+	maxConfigPayloadBytes = 1 << 20
 )
 
 // Config is the on-disk run configuration for rodent-harness.
@@ -51,7 +54,7 @@ type ModelConfig struct {
 	MaxTokens      int      `json:"max_tokens,omitempty"`
 	Temperature    *float64 `json:"temperature,omitempty"`
 	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
-	MaxRetries     int      `json:"max_retries,omitempty"`
+	MaxRetries     *int     `json:"max_retries,omitempty"`
 }
 
 // PolicyConfig points the harness at rodentd's Unix socket.
@@ -112,6 +115,10 @@ func (c *Config) ApplyDefaults() error {
 	if c.Model.TimeoutSeconds == 0 {
 		c.Model.TimeoutSeconds = 120
 	}
+	if c.Model.MaxRetries == nil {
+		n := 2
+		c.Model.MaxRetries = &n
+	}
 	if c.Policy.Socket == "" {
 		c.Policy.Socket = policy.DefaultSocketPath
 	}
@@ -168,14 +175,14 @@ func (c *Config) Validate() error {
 	if c.Model.TimeoutSeconds < 1 || c.Model.TimeoutSeconds > 3600 {
 		return fmt.Errorf("config: model.timeout_seconds must be between 1 and 3600")
 	}
-	if c.Model.MaxRetries < 0 || c.Model.MaxRetries > 10 {
+	if c.Model.MaxRetries != nil && (*c.Model.MaxRetries < 0 || *c.Model.MaxRetries > 10) {
 		return fmt.Errorf("config: model.max_retries must be between 0 and 10")
 	}
 	if strings.TrimSpace(c.Policy.Socket) == "" {
 		return fmt.Errorf("config: policy.socket is required")
 	}
-	if c.Policy.MaxPayloadBytes < 1 || c.Policy.MaxPayloadBytes > 64<<20 {
-		return fmt.Errorf("config: policy.max_payload_bytes must be between 1 and 67108864")
+	if c.Policy.MaxPayloadBytes < 1 || c.Policy.MaxPayloadBytes > maxConfigPayloadBytes {
+		return fmt.Errorf("config: policy.max_payload_bytes must be between 1 and %d", maxConfigPayloadBytes)
 	}
 	if c.SystemPrompt != "" && c.SystemPromptFile != "" {
 		return fmt.Errorf("config: set either system_prompt or system_prompt_file, not both")

@@ -38,6 +38,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.DenialDetail != "code" || cfg.UserAgent != harness.DefaultUserAgent || cfg.TranscriptDir != harness.DefaultTranscriptDir {
 		t.Fatalf("defaults = %+v", cfg)
 	}
+	if cfg.Model.MaxRetries == nil || *cfg.Model.MaxRetries != 2 {
+		t.Fatalf("default max_retries = %v, want 2", cfg.Model.MaxRetries)
+	}
 	prompt, err := cfg.ResolvePrompt()
 	if err != nil || prompt != "hello" {
 		t.Fatalf("prompt = %q err=%v", prompt, err)
@@ -60,6 +63,8 @@ func TestLoadConfigRejectsBadInput(t *testing.T) {
 		{"no prompt", `{"agent":"s"}`, "system_prompt or system_prompt_file"},
 		{"ephemeral no workspace", `{"agent":"s","system_prompt":"x","ephemeral_workspace":true}`, "ephemeral_workspace requires"},
 		{"bad limits", `{"agent":"s","system_prompt":"x","limits":{"max_turns":-1}}`, "max_turns"},
+		{"bad retries", `{"agent":"s","system_prompt":"x","model":{"max_retries":-1}}`, "max_retries"},
+		{"payload too large", `{"agent":"s","system_prompt":"x","policy":{"max_payload_bytes":2097152}}`, "max_payload_bytes"},
 		{"bad tool field type", `{"agent":"s","system_prompt":"x","tools":[{"service":"x","adapter":"synthetic","allowed_programs":"nope"}]}`, "cannot unmarshal"},
 	}
 	for _, tc := range cases {
@@ -69,6 +74,17 @@ func TestLoadConfigRejectsBadInput(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadConfigExplicitZeroRetries(t *testing.T) {
+	p := writeConfigFile(t, `{"agent":"s","system_prompt":"x","model":{"max_retries":0},"tools":[]}`)
+	cfg, err := harness.LoadConfig(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Model.MaxRetries == nil || *cfg.Model.MaxRetries != 0 {
+		t.Fatalf("explicit max_retries=0 was not preserved: %v", cfg.Model.MaxRetries)
 	}
 }
 

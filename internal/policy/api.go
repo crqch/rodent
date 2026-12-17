@@ -22,6 +22,10 @@ import (
 // DefaultSocketPath is the default Unix socket used by rodentd.
 const DefaultSocketPath = ".rodent/rodentd.sock"
 
+// MaxRequestBodyBytes is the maximum JSON request body accepted by rodentd.
+// Harness max_payload_bytes is bounded below this limit.
+const MaxRequestBodyBytes = 8 << 20
+
 // AuthorizeRequest asks the network to route one request from an agent to a
 // service. The harness never passes raw tool credentials or side effects here.
 type AuthorizeRequest struct {
